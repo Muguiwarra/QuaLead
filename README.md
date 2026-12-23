@@ -28,7 +28,8 @@ Dashboard ◀─────────┴── Gemini agent (tools) ◀──
 | `update_order` | Change name, address, note, or items. Catalog products only, so prices can't be negotiated by the customer |
 | `create_order` | New confirmed order from the chat. For leads this marks the lead `converted` and fires `order.created` |
 | `update_lead` | Qualification notes and product interest, or mark the lead `lost` |
-| `send_product_photos` | Sends a product's photos on WhatsApp |
+| `send_product_photos` | Sends a product's photos on WhatsApp (when asked, or when presenting a product) |
+| `send_voice_note` | Replies with a WhatsApp voice note (Gemini TTS → OGG/Opus via ffmpeg); only when the store enables voice replies |
 | `escalate_to_human` | Pauses the AI and flags the conversation in the Inbox |
 
 The agent speaks **Moroccan Darija** by default, in the script the customer uses (Arabic letters or Latin "Arabizi"). If the customer writes in French, English, Arabic or another language, it replies in that language. It uses only the seller's store info, product descriptions, and the ad the customer clicked, and waits about 3.5 s so it answers a burst of messages once.
@@ -60,16 +61,30 @@ npm run build && npm start
      > السلام {{1}}، معاك {{2}} 👋 شفنا بلي عجبك {{3}}. واش بغيتي تعرف كثر عليه ولا نديرو ليك الطلبية؟
 5. Fill in the store information and product descriptions, which are the AI's knowledge. Generate an API key and optionally set a status webhook URL.
 
-### 5. Admin
+### 5. Attachments & voice notes
+- **Every attachment a customer sends** (voice notes/audio, photos, videos, documents such as PDF, Word or Excel, and stickers) is downloaded right away, since Meta's links expire after ~5 min. It goes into the **private** `conversation-media` bucket (50 MB per file). Shared contacts and locations are kept as text.
+- A fast model (`GEMINI_FAST_MODEL`) transcribes audio, describes photos, stickers and videos, and summarizes PDFs and text files for the history. The agent also receives the latest attachments directly when Gemini can read the format. For other formats (e.g. Word/Excel) it's told the file name and asks the customer if needed.
+- Sellers play, view or download attachments in the conversation through `/api/media/{messageId}`. That route serves files only to the seller who owns the conversation, displays only images, audio and video, and sends everything else as a sandboxed download.
+- **AI voice replies:** Settings → Voice notes lets the seller choose *Automatic* or *Off*, and pick one of Gemini's 30 voices (with a preview). The TTS model (`GEMINI_TTS_MODEL`) supports Standard and Egyptian Arabic; Darija is understood, but the accent won't be fully Moroccan.
+- Voice notes need the `ffmpeg-static` binary. It's shipped only with the WhatsApp webhook function (see `next.config.ts`).
+
+### 6. Webhook retry cron
+Failed status webhooks are retried 3 times inline. After that, **`/api/cron/retry-webhooks`** retries them with backoff (5 min, 10, 20 … up to 6 h, max 12 attempts, 3 days). The Supabase **pg_cron** job (migration `20261223000001`) calls it every 5 minutes. After deploying, store the app URL and `CRON_SECRET` in Supabase Vault once (SQL editor):
+```sql
+select vault.create_secret('https://your-domain.com', 'qualead_app_url');
+select vault.create_secret('<same value as CRON_SECRET>', 'qualead_cron_secret');
+```
+Until both exist, the job does nothing. Any other scheduler can call the endpoint with `Authorization: Bearer $CRON_SECRET`.
+
+### 7. Admin
 Add your email to `ADMIN_EMAILS`, sign up with it, and open `/admin`.
 
 ## API
 Full docs are in the dashboard under **API**.
 - `POST /api/v1/orders`, `GET /api/v1/orders?status=&external_id=&updated_since=&limit=`, `GET /api/v1/orders/{id|ext:external_id}`
 - `POST /api/v1/leads`, `GET /api/v1/leads/{id|ext:external_id}`
-- Outgoing webhooks: `X-Qualead-Signature: sha256=HMAC(secret, "{timestamp}.{body}")`, 3 attempts, delivery log and manual retry in Settings. URLs must be public `https` (private IPs are blocked).
+- Outgoing webhooks: `X-Qualead-Signature: sha256=HMAC(secret, "{timestamp}.{body}")`, 3 immediate attempts then scheduled retries (see above), delivery log and manual retry in Settings. URLs must be public `https` (private IPs are blocked).
 
 ## Known limits / next steps
-- Voice notes and images reach the agent as placeholders (not transcribed).
-- Webhook retries run within the request lifetime (about 10 s). A cron job to retry old failed deliveries would make them durable.
+- Files over 50 MB are not saved (a note is kept on the message). Word/Excel/PowerPoint contents aren't read by the AI.
 - No rate limiting on the public API yet (for example Vercel Firewall or Upstash).

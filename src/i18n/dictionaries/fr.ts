@@ -173,6 +173,14 @@ export const fr: Dictionary = {
   },
 
   thread: {
+    video: "Vidéo",
+    document: "Document",
+    sticker: "Sticker",
+    download: "Télécharger",
+    voiceNote: "Note vocale",
+    photo: "Photo",
+    transcript: "Transcription",
+    mediaMissing: "Média indisponible",
     whatsapp: "WhatsApp",
     aiActive: "IA active",
     aiPaused: "IA en pause",
@@ -243,6 +251,19 @@ export const fr: Dictionary = {
   },
 
   settings: {
+    voiceTitle: "Notes vocales",
+    voiceSubtitle: "L’IA peut répondre par notes vocales WhatsApp (synthèse vocale), surtout quand le client envoie lui-même des notes vocales. Les notes vocales et photos des clients sont toujours enregistrées et comprises par l’IA.",
+    voiceMode: "Réponses vocales de l’IA",
+    voiceOff: "Désactivées — toujours répondre par écrit",
+    voiceAuto: "Automatiques — répondre en vocal quand c’est adapté",
+    voiceName: "Voix",
+    voicePreview: "Écouter la voix",
+    voicePreviewing: "Génération…",
+    voicePreviewText: "السلام عليكم، مرحبا بيك! أنا المساعد ديال المتجر، كيفاش نقدر نعاونك اليوم؟",
+    voiceAccentNote: "Les voix maîtrisent l’arabe standard et égyptien ; la darija est comprise mais l’accent ne sera pas totalement marocain.",
+    voicePreviewFailed: "Échec de l’aperçu : {error}",
+    nextRetry: "prochain essai {time}",
+    gaveUp: "plus de nouvel essai",
     title: "Paramètres",
     subtitle: "Votre numéro WhatsApp, ce que sait l'IA et la connexion de votre boutique.",
 

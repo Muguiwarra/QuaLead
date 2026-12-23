@@ -50,9 +50,24 @@ export async function buildOrderPayload(orderId: string) {
   };
 }
 
+/** Total attempts (inline + scheduled) before a delivery is given up. */
+export const MAX_DELIVERY_ATTEMPTS = 12;
+/** Scheduled retries stop after this age. */
+export const MAX_RETRY_AGE_MS = 3 * 24 * 3600 * 1000;
+
+/** Delay before the next scheduled retry: 5 min, 10, 20, 40… capped at 6 h. */
+export function nextRetryDelayMs(totalAttempts: number) {
+  const minutes = Math.min(5 * 2 ** Math.max(0, totalAttempts - RETRY_DELAYS_MS.length), 360);
+  return minutes * 60_000;
+}
+
+const isRetryable = (status?: number) =>
+  status == null || status >= 500 || status === 408 || status === 429 || (status >= 300 && status < 400);
+
 /**
  * POSTs an order event to the seller's status webhook URL, signed with their webhook secret.
- * Retries a few times and logs every delivery in webhook_deliveries.
+ * Fresh events are tried up to 3 times inline; failures are then retried by the cron job
+ * (/api/cron/retry-webhooks) with exponential backoff. Every attempt is logged in webhook_deliveries.
  */
 export async function deliverOrderEvent(
   sellerId: string,
@@ -60,10 +75,27 @@ export async function deliverOrderEvent(
   orderId: string | null,
   extra: { previous_status?: OrderStatus } = {},
   existingDeliveryId?: string,
+  opts: { inlineRetries?: boolean } = {},
 ) {
+  const inlineRetries = opts.inlineRetries ?? !existingDeliveryId;
   const db = createAdminClient();
   const { data: seller } = await db.from("sellers").select("*").eq("id", sellerId).single<Seller>();
-  if (!seller?.status_webhook_url) return { ok: false, error: "No status webhook URL configured" };
+
+  let deliveryId = existingDeliveryId;
+  let previousAttempts = 0;
+  let createdAt = Date.now();
+  if (deliveryId) {
+    const { data } = await db.from("webhook_deliveries").select("attempts, created_at").eq("id", deliveryId).single();
+    previousAttempts = data?.attempts ?? 0;
+    createdAt = data ? new Date(data.created_at).getTime() : createdAt;
+  }
+
+  if (!seller?.status_webhook_url) {
+    if (deliveryId) {
+      await db.from("webhook_deliveries").update({ next_retry_at: null, error: "No status webhook URL configured" }).eq("id", deliveryId);
+    }
+    return { ok: false, error: "No status webhook URL configured" };
+  }
 
   const order = orderId ? await buildOrderPayload(orderId) : null;
   const payload = {
@@ -72,7 +104,6 @@ export async function deliverOrderEvent(
     data: { order: order ? { ...order, ...extra } : null },
   };
 
-  let deliveryId = existingDeliveryId;
   if (!deliveryId) {
     const { data } = await db
       .from("webhook_deliveries")
@@ -88,11 +119,28 @@ export async function deliverOrderEvent(
     await assertPublicHttpsUrl(seller.status_webhook_url);
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
-    if (deliveryId) await db.from("webhook_deliveries").update({ attempts: 1, error }).eq("id", deliveryId);
+    // A DNS hiccup may pass; a private/invalid URL won't.
+    const attempts = previousAttempts + 1;
+    const retry =
+      error.includes("could not be resolved") && attempts < MAX_DELIVERY_ATTEMPTS && Date.now() - createdAt <= MAX_RETRY_AGE_MS;
+    if (deliveryId) {
+      await db
+        .from("webhook_deliveries")
+        .update({
+          attempts,
+          error,
+          next_retry_at: retry ? new Date(Date.now() + nextRetryDelayMs(attempts)).toISOString() : null,
+        })
+        .eq("id", deliveryId);
+    }
     return { ok: false, error };
   }
-  for (const [attempt, delay] of RETRY_DELAYS_MS.entries()) {
+
+  const delays = inlineRetries ? RETRY_DELAYS_MS : [0];
+  let attempts = previousAttempts;
+  for (const delay of delays) {
     if (delay) await new Promise((r) => setTimeout(r, delay));
+    attempts++;
     const timestamp = Math.floor(Date.now() / 1000).toString();
     try {
       const res = await fetch(seller.status_webhook_url, {
@@ -116,21 +164,23 @@ export async function deliverOrderEvent(
     }
 
     const ok = last.status != null && last.status >= 200 && last.status < 300;
+    const giveUp =
+      !isRetryable(last.status) || attempts >= MAX_DELIVERY_ATTEMPTS || Date.now() - createdAt > MAX_RETRY_AGE_MS;
     if (deliveryId) {
       await db
         .from("webhook_deliveries")
         .update({
-          attempts: attempt + 1,
+          attempts,
           status_code: last.status ?? null,
           response_body: last.text ?? null,
           error: ok ? null : (last.error ?? `HTTP ${last.status}`),
           delivered_at: ok ? new Date().toISOString() : null,
+          next_retry_at: ok || giveUp ? null : new Date(Date.now() + nextRetryDelayMs(attempts)).toISOString(),
         })
         .eq("id", deliveryId);
     }
     if (ok) return { ok: true, status: last.status };
-    // 4xx (except 408/429) won't get better by retrying
-    if (last.status && last.status >= 400 && last.status < 500 && last.status !== 408 && last.status !== 429) break;
+    if (giveUp) break;
   }
   return { ok: false, error: last.error ?? `HTTP ${last.status}`, status: last.status };
 }

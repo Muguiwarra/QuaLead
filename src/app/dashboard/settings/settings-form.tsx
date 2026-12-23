@@ -1,10 +1,12 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { fmt } from "@/i18n/config";
 import { useI18n } from "@/i18n/client";
 import type { Seller } from "@/lib/types";
+import { TTS_VOICES } from "@/lib/voices";
 import {
+  previewVoice,
   rotateApiKey,
   saveSettings,
   saveStatusWebhook,
@@ -13,6 +15,7 @@ import {
   testWhatsApp,
   type ApiKeyState,
   type SettingsState,
+  type VoicePreviewState,
   type WebhookState,
   type WhatsAppState,
 } from "./actions";
@@ -191,6 +194,8 @@ export function SettingsForm({ seller }: { seller: SafeSeller }) {
         </label>
       </section>
 
+      <VoiceSection seller={seller} />
+
       <section className="card space-y-4 p-5">
         <div>
           <h2 className="font-medium">{s.templatesTitle}</h2>
@@ -288,5 +293,47 @@ export function StatusWebhookForm({ url, secret }: { url: string | null; secret:
         {result?.error && <span className="text-sm text-red-600">{result.error}</span>}
       </div>
     </form>
+  );
+}
+
+// ---------------- Voice notes ----------------
+function VoiceSection({ seller }: { seller: SafeSeller }) {
+  const { t } = useI18n();
+  const s = t.settings;
+  const [voice, setVoice] = useState(seller.ai_voice_name);
+  const [preview, previewAction, previewing] = useActionState<VoicePreviewState, FormData>(previewVoice, undefined);
+
+  return (
+    <section className="card space-y-4 p-5">
+      <div>
+        <h2 className="font-medium">{s.voiceTitle}</h2>
+        <p className="text-sm text-zinc-500">{s.voiceSubtitle}</p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label>
+          <span className="label">{s.voiceMode}</span>
+          <select name="ai_voice_replies" defaultValue={seller.ai_voice_replies} className="input">
+            <option value="auto">{s.voiceAuto}</option>
+            <option value="off">{s.voiceOff}</option>
+          </select>
+        </label>
+        <label>
+          <span className="label">{s.voiceName}</span>
+          <div className="flex gap-2">
+            <select name="ai_voice_name" value={voice} onChange={(e) => setVoice(e.target.value)} className="input">
+              {Object.entries(TTS_VOICES).map(([name, style]) => (
+                <option key={name} value={name}>{name} — {style}</option>
+              ))}
+            </select>
+            <button formAction={previewAction} formNoValidate disabled={previewing} className="btn shrink-0">
+              {previewing ? s.voicePreviewing : `▶ ${s.voicePreview}`}
+            </button>
+          </div>
+        </label>
+      </div>
+      {preview?.audio && <audio key={preview.audio.length} controls autoPlay src={preview.audio} className="w-full max-w-md" />}
+      {preview?.error && <p className="text-sm text-red-600">{preview.error}</p>}
+      <p className="hint">{s.voiceAccentNote}</p>
+    </section>
   );
 }

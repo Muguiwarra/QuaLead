@@ -173,6 +173,14 @@ export const en = {
   },
 
   thread: {
+    video: "Video",
+    document: "Document",
+    sticker: "Sticker",
+    download: "Download",
+    voiceNote: "Voice note",
+    photo: "Photo",
+    transcript: "Transcript",
+    mediaMissing: "Media not available",
     whatsapp: "WhatsApp",
     aiActive: "AI active",
     aiPaused: "AI paused",
@@ -237,6 +245,19 @@ export const en = {
   },
 
   settings: {
+    voiceTitle: "Voice notes",
+    voiceSubtitle: "The AI can answer with WhatsApp voice notes (text-to-speech), mostly when customers send voice notes themselves. Customer voice notes and photos are always saved and understood by the AI.",
+    voiceMode: "AI voice replies",
+    voiceOff: "Off — always reply in writing",
+    voiceAuto: "Automatic — reply with voice notes when it fits",
+    voiceName: "Voice",
+    voicePreview: "Preview voice",
+    voicePreviewing: "Generating…",
+    voicePreviewText: "السلام عليكم، مرحبا بيك! أنا المساعد ديال المتجر، كيفاش نقدر نعاونك اليوم؟",
+    voiceAccentNote: "The voices speak Standard and Egyptian Arabic well; Moroccan Darija is understood but the accent won't be fully Moroccan.",
+    voicePreviewFailed: "Preview failed: {error}",
+    nextRetry: "next retry {time}",
+    gaveUp: "no more retries",
     title: "Settings",
     subtitle: "Your WhatsApp number, what the AI knows, and how your shop connects.",
 

@@ -24,7 +24,7 @@ export default async function SettingsPage() {
 
   const { data: deliveries } = await supabase
     .from("webhook_deliveries")
-    .select("id, event, order_id, attempts, status_code, error, delivered_at, created_at")
+    .select("id, event, order_id, attempts, status_code, error, delivered_at, next_retry_at, created_at")
     .eq("seller_id", seller.id)
     .order("created_at", { ascending: false })
     .limit(15)
@@ -67,6 +67,9 @@ export default async function SettingsPage() {
                       ) : (
                         <span className="text-red-600" title={d.error ?? ""}>
                           ✗ {d.status_code ?? ""} {d.error?.slice(0, 60)} {fmt(t.settings.attempts, { count: d.attempts })}
+                          <span className="block text-xs text-zinc-500">
+                            {d.next_retry_at ? fmt(t.settings.nextRetry, { time: fmtDate(d.next_retry_at, locale) }) : t.settings.gaveUp}
+                          </span>
                         </span>
                       )}
                     </td>

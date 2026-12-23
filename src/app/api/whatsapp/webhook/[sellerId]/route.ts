@@ -2,6 +2,7 @@ import { after, type NextRequest } from "next/server";
 import { handleCustomerMessage } from "@/lib/agent";
 import { isUuid } from "@/lib/api-auth";
 import { decryptSecret } from "@/lib/crypto";
+import { ingestInboundMedia } from "@/lib/media";
 import { changeOrderStatus, getOrCreateConversation } from "@/lib/order-service";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Order, Seller } from "@/lib/types";
@@ -60,7 +61,7 @@ export async function POST(request: Request, ctx: RouteContext<"/api/whatsapp/we
   }
 
   const db = createAdminClient();
-  const toAnswer: { conversationId: string; rowId: string; waId: string }[] = [];
+  const toAnswer: { conversationId: string; rowId: string; message: WaInboundMessage }[] = [];
 
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
@@ -77,7 +78,7 @@ export async function POST(request: Request, ctx: RouteContext<"/api/whatsapp/we
           console.error("[webhook] inbound", e);
           return null;
         });
-        if (stored) toAnswer.push({ ...stored, waId: message.id });
+        if (stored) toAnswer.push({ ...stored, message });
       }
     }
   }
@@ -86,8 +87,10 @@ export async function POST(request: Request, ctx: RouteContext<"/api/whatsapp/we
     after(async () => {
       const creds = sellerCreds(seller);
       await Promise.allSettled(
-        toAnswer.map(async ({ conversationId, rowId, waId }) => {
-          await markReadWithTyping(creds, waId);
+        toAnswer.map(async ({ conversationId, rowId, message }) => {
+          await markReadWithTyping(creds, message.id);
+          // Save voice notes / photos first (Meta's download links expire), so the AI can hear/see them.
+          await ingestInboundMedia(db, seller, rowId, conversationId, message);
           await handleCustomerMessage(conversationId, rowId);
         }),
       );

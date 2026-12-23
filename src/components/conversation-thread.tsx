@@ -99,8 +99,23 @@ function Bubble({ m, t, locale }: { m: Message; t: Dictionary; locale: Locale })
             <img src={m.media_url} alt="" className="max-h-60 rounded-md object-cover" />
           </a>
         )}
-        {/* dir="auto": each message follows its own script (Darija in Arabic or Latin letters, French…) */}
-        <p dir="auto" className="whitespace-pre-wrap">{m.body}</p>
+        {m.media_type && <Attachment m={m} t={t} />}
+        {m.media_type ? (
+          <>
+            {m.media_type !== "audio" && m.body && !/^\[(Photo|Video|Sticker|Document)[^\]]*\]$/.test(m.body) && (
+              <p dir="auto" className="whitespace-pre-wrap">{m.body}</p>
+            )}
+            {m.transcript && (
+              <p dir="auto" className="mt-1 text-xs whitespace-pre-wrap text-zinc-600 italic">
+                {m.media_type === "audio" ? `${t.thread.transcript}: ` : ""}
+                {m.transcript}
+              </p>
+            )}
+          </>
+        ) : (
+          /* dir="auto": each message follows its own script (Darija in Arabic or Latin letters, French…) */
+          <p dir="auto" className="whitespace-pre-wrap">{m.body}</p>
+        )}
         {m.error && <p className="mt-1 text-xs text-red-600">{fmt(t.thread.notDelivered, { error: m.error })}</p>}
         <span className="mt-1 block text-end text-[10px] text-zinc-400">
           {time}
@@ -109,4 +124,51 @@ function Bubble({ m, t, locale }: { m: Message; t: Dictionary; locale: Locale })
       </div>
     </div>
   );
+}
+
+/** Customer attachments and AI voice notes, streamed from the private bucket via /api/media. */
+function Attachment({ m, t }: { m: Message; t: Dictionary }) {
+  const src = `/api/media/${m.id}`;
+  const label = { audio: `🎤 ${t.thread.voiceNote}`, image: `🖼️ ${t.thread.photo}`, video: `🎬 ${t.thread.video}`, document: `📄 ${t.thread.document}`, sticker: t.thread.sticker }[m.media_type!];
+  if (!m.media_path) {
+    return (
+      <p className="mb-1 text-xs text-zinc-400">
+        {label} · {t.thread.mediaMissing}
+      </p>
+    );
+  }
+  switch (m.media_type) {
+    case "image":
+      return (
+        <a href={src} target="_blank" className="mb-1 block">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={src} alt={t.thread.photo} className="max-h-60 rounded-md object-cover" />
+        </a>
+      );
+    case "sticker":
+      // eslint-disable-next-line @next/next/no-img-element
+      return <img src={src} alt={t.thread.sticker} className="mb-1 size-28 object-contain" />;
+    case "audio":
+      return (
+        <div className="mb-1">
+          <span className="mb-1 block text-[10px] font-medium text-zinc-500">{label}</span>
+          <audio controls preload="none" src={src} className="h-9 w-64 max-w-full" />
+        </div>
+      );
+    case "video":
+      return <video controls preload="none" src={src} className="mb-1 max-h-72 w-72 max-w-full rounded-md bg-black" />;
+    case "document":
+      return (
+        <a href={src} className="mb-1 flex items-center gap-2 rounded-md border border-zinc-200 bg-white/70 px-3 py-2 text-sm hover:bg-white">
+          <span>📄</span>
+          <span className="min-w-0 flex-1 truncate" dir="auto">{m.media_filename || t.thread.document}</span>
+          <span className="shrink-0 text-xs text-zinc-500">
+            {m.media_size ? `${Math.max(1, Math.round(m.media_size / 1024))} KB · ` : ""}
+            {t.thread.download}
+          </span>
+        </a>
+      );
+    default:
+      return null;
+  }
 }

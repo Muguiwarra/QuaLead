@@ -105,6 +105,54 @@ export function sendImageMessage(creds: WaCreds, to: string, link: string, capti
   });
 }
 
+/** Audio by WhatsApp media id. `voice: true` + OGG/Opus shows it as a voice note bubble. */
+export function sendAudioMessage(creds: WaCreds, to: string, mediaId: string, voice = true) {
+  return sendMessage(creds, {
+    recipient_type: "individual",
+    to,
+    type: "audio",
+    audio: { id: mediaId, ...(voice ? { voice: true } : {}) },
+  });
+}
+
+/** Uploads a file to WhatsApp and returns its media id (valid ~30 days). */
+export async function uploadMedia(creds: WaCreds, bytes: Uint8Array, mimeType: string, filename: string): Promise<string> {
+  const form = new FormData();
+  form.append("messaging_product", "whatsapp");
+  form.append("type", mimeType);
+  form.append("file", new Blob([bytes as BlobPart], { type: mimeType }), filename);
+  const res = await fetch(`https://graph.facebook.com/${env.whatsappGraphVersion()}/${creds.phoneNumberId}/media`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${creds.accessToken}` },
+    body: form,
+    cache: "no-store",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.id) throw new WhatsAppError(json?.error?.message ?? `Media upload failed (HTTP ${res.status})`, json?.error?.code);
+  return json.id as string;
+}
+
+/** Matches the conversation-media bucket limit. */
+export const MAX_INBOUND_MEDIA_BYTES = 50 * 1024 * 1024;
+
+/** Downloads a received media file. Meta's download URL expires after ~5 minutes, so call this right away. */
+export async function downloadMedia(creds: WaCreds, mediaId: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  const info = await graph<{ url: string; mime_type: string; file_size?: number }>(creds, "GET", mediaId);
+  if (info.file_size && info.file_size > MAX_INBOUND_MEDIA_BYTES) {
+    throw new WhatsAppError(`File too large to save (${Math.round(info.file_size / 1048576)} MB, max 50 MB)`);
+  }
+  const res = await fetch(info.url, {
+    headers: { Authorization: `Bearer ${creds.accessToken}` },
+    cache: "no-store",
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new WhatsAppError(`Media download failed (HTTP ${res.status})`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > MAX_INBOUND_MEDIA_BYTES) throw new WhatsAppError("Media file is too large");
+  return { bytes, mimeType: info.mime_type.split(";")[0].trim() };
+}
+
 /** Marks the message read and shows "typing…" while the AI works. Best effort. */
 export async function markReadWithTyping(creds: WaCreds, messageId: string) {
   try {
@@ -200,9 +248,12 @@ export interface WaInboundMessage {
   button?: { text: string; payload?: string };
   interactive?: { type: string; button_reply?: { id: string; title: string }; list_reply?: { id: string; title: string } };
   location?: { latitude: number; longitude: number; name?: string; address?: string };
-  image?: { caption?: string };
-  video?: { caption?: string };
-  document?: { caption?: string; filename?: string };
+  image?: { id: string; mime_type?: string; caption?: string };
+  audio?: { id: string; mime_type?: string; voice?: boolean };
+  video?: { id: string; mime_type?: string; caption?: string };
+  document?: { id: string; mime_type?: string; caption?: string; filename?: string };
+  sticker?: { id: string; mime_type?: string; animated?: boolean };
+  contacts?: { name?: { formatted_name?: string }; phones?: { phone?: string; wa_id?: string }[] }[];
   /** Present when the chat was started from a click-to-WhatsApp ad. */
   referral?: AdReferral;
 }
@@ -240,21 +291,37 @@ export function inboundMessageText(m: WaInboundMessage): string {
       return m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? "";
     case "location": {
       const l = m.location;
-      if (!l) return "[Customer shared a location]";
+      if (!l) return "[Location]";
       const label = [l.name, l.address].filter(Boolean).join(", ");
-      return `[Customer shared a location${label ? `: ${label}` : ""} — https://maps.google.com/?q=${l.latitude},${l.longitude}]`;
+      return `[Location${label ? `: ${label}` : ""} — https://maps.google.com/?q=${l.latitude},${l.longitude}]`;
     }
+    case "contacts":
+      return `[Shared contact: ${(m.contacts ?? [])
+        .map((c) => [c.name?.formatted_name, ...(c.phones ?? []).map((p) => p.phone ?? p.wa_id)].filter(Boolean).join(" "))
+        .join("; ") || "unknown"}]`;
     case "image":
+      return m.image?.caption || "[Photo]";
     case "video":
-    case "document": {
-      const caption = m[m.type]?.caption;
-      return `[Customer sent a ${m.type}${caption ? ` with caption: "${caption}"` : ""}]`;
-    }
+      return m.video?.caption || "[Video]";
+    case "document":
+      return m.document?.caption || `[Document${m.document?.filename ? `: ${m.document.filename}` : ""}]`;
     case "audio":
-      return "[Customer sent a voice message]";
+      return "[Voice note]";
     case "sticker":
-      return "[Customer sent a sticker]";
+      return "[Sticker]";
     default:
-      return `[Customer sent an unsupported ${m.type} message]`;
+      return `[Unsupported ${m.type} message]`;
   }
+}
+
+/** The downloadable attachment of a message, if any. */
+export function inboundAttachment(m: WaInboundMessage): { kind: "audio" | "image" | "video" | "document" | "sticker"; mediaId: string; filename?: string; caption?: string } | null {
+  if (m.type === "audio" && m.audio?.id) return { kind: "audio", mediaId: m.audio.id };
+  if (m.type === "image" && m.image?.id) return { kind: "image", mediaId: m.image.id, caption: m.image.caption };
+  if (m.type === "video" && m.video?.id) return { kind: "video", mediaId: m.video.id, caption: m.video.caption };
+  if (m.type === "document" && m.document?.id) {
+    return { kind: "document", mediaId: m.document.id, filename: m.document.filename, caption: m.document.caption };
+  }
+  if (m.type === "sticker" && m.sticker?.id) return { kind: "sticker", mediaId: m.sticker.id };
+  return null;
 }

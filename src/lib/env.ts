@@ -30,4 +30,10 @@ export const env = {
 
   geminiApiKey: () => required("GEMINI_API_KEY", process.env.GEMINI_API_KEY),
   geminiModel: () => process.env.GEMINI_MODEL || "gemini-3.1-pro-preview",
+  /** Fast model used to transcribe voice notes and describe photos when they arrive. */
+  geminiFastModel: () => process.env.GEMINI_FAST_MODEL || "gemini-3.5-flash-lite",
+  /** Text-to-speech model for AI voice notes. */
+  geminiTtsModel: () => process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts",
+  /** Shared secret for /api/cron/* (also stored in Supabase Vault as qualead_cron_secret). */
+  cronSecret: () => required("CRON_SECRET", process.env.CRON_SECRET),
 };

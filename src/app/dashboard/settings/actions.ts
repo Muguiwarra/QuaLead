@@ -10,7 +10,9 @@ import { getCurrentSeller } from "@/lib/seller";
 import { deliverOrderEvent, type OrderEvent } from "@/lib/seller-webhook";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assertPublicHttpsUrl } from "@/lib/url-safety";
+import { synthesizeSpeech } from "@/lib/tts";
 import type { Seller } from "@/lib/types";
+import { TTS_VOICES } from "@/lib/voices";
 import { checkConnection, sellerCreds, type ConnectionCheck } from "@/lib/whatsapp";
 
 const PATH = "/dashboard/settings";
@@ -34,6 +36,8 @@ const settingsSchema = z.object({
   currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "currency"),
   default_country_code: z.string().trim().transform((v) => v.replace(/\D/g, "") || null),
   ai_handle_inbound: z.preprocess((v) => v === "on", z.boolean()),
+  ai_voice_replies: z.enum(["off", "auto"]),
+  ai_voice_name: z.string().refine((v) => v in TTS_VOICES, "invalid"),
   wa_order_template_name: templateName,
   wa_order_template_language: templateLang,
   wa_lead_template_name: templateName,
@@ -160,4 +164,20 @@ export async function redeliver(deliveryId: string) {
   if (!d || d.seller_id !== seller.id) throw new Error("Delivery not found");
   await deliverOrderEvent(seller.id, d.event as OrderEvent, d.order_id, {}, d.id);
   revalidatePath(PATH);
+}
+
+// ---------- Voice preview ----------
+export type VoicePreviewState = { audio?: string; error?: string } | undefined;
+
+/** Speaks a short sample with the chosen voice (WAV data URL, played in the browser). */
+export async function previewVoice(_prev: VoicePreviewState, formData: FormData): Promise<VoicePreviewState> {
+  const [, { t }] = await Promise.all([getCurrentSeller(), getI18n()]);
+  const voice = String(formData.get("ai_voice_name") ?? "");
+  if (!(voice in TTS_VOICES)) return { error: t.errors.invalid };
+  try {
+    const wav = await synthesizeSpeech(t.settings.voicePreviewText, voice);
+    return { audio: `data:audio/wav;base64,${Buffer.from(wav).toString("base64")}` };
+  } catch (e) {
+    return { error: fmt(t.settings.voicePreviewFailed, { error: msg(e) }) };
+  }
 }

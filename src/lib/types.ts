@@ -14,6 +14,8 @@ export interface Seller {
   currency: string;
   default_country_code: string | null;
   ai_handle_inbound: boolean;
+  ai_voice_replies: "off" | "auto";
+  ai_voice_name: string;
   wa_phone_number_id: string | null;
   wa_business_account_id: string | null;
   wa_access_token_enc: string | null;
@@ -131,6 +133,8 @@ export interface Order {
   updated_at: string;
 }
 
+export type MediaType = "audio" | "image" | "video" | "document" | "sticker";
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -143,7 +147,13 @@ export interface Message {
   wa_message_id: string | null;
   wa_status: string | null;
   error: string | null;
-  media_url: string | null;
+  media_url: string | null;     // public URL (product photos sent by the AI)
+  media_type: MediaType | null;
+  media_path: string | null;    // private conversation-media bucket
+  media_mime: string | null;
+  media_filename: string | null;
+  media_size: number | null;
+  transcript: string | null;    // voice note transcript / photo description
   created_at: string;
 }
 
@@ -158,5 +168,6 @@ export interface WebhookDelivery {
   response_body: string | null;
   error: string | null;
   delivered_at: string | null;
+  next_retry_at: string | null;
   created_at: string;
 }

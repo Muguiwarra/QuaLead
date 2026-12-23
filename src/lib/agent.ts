@@ -4,9 +4,11 @@ import { env } from "@/lib/env";
 import { changeOrderStatus, emitOrderCreated, insertOrder } from "@/lib/order-service";
 import { computeTotal, formatMoney, resolveItems, summarizeItems } from "@/lib/orders";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { geminiReadable, loadConversationMedia, storeConversationMedia } from "@/lib/media";
 import { productImageUrl } from "@/lib/product-images";
+import { MAX_TTS_CHARS, synthesizeVoiceNote } from "@/lib/tts";
 import type { Conversation, Lead, Message, Order, OrderItem, Product, ProductImage, Seller } from "@/lib/types";
-import { sellerCreds, sendImageMessage, sendTextMessage } from "@/lib/whatsapp";
+import { sellerCreds, sendAudioMessage, sendImageMessage, sendTextMessage, uploadMedia } from "@/lib/whatsapp";
 
 /** Customers often send several short messages in a row: wait, then answer them together. */
 const DEBOUNCE_MS = 3500;
@@ -27,6 +29,7 @@ interface Ctx {
   lead: Lead | null;
   products: CatalogProduct[];
   photosSent: number;
+  voiceNotesSent: number;
 }
 
 const itemsSchema = {
@@ -134,6 +137,17 @@ const tools: FunctionDeclaration[] = [
   },
 ];
 
+const voiceTool: FunctionDeclaration = {
+  name: "send_voice_note",
+  description:
+    "Send a WhatsApp voice note (spoken by text-to-speech) to the customer, right away. Use it when the customer sent you voice notes or asked for audio, or to explain something warmly. Keep it short and conversational (2-4 sentences, max ~60 words). Write `text` exactly as it should be spoken, in the customer's language (Darija in Arabic script by default); no emojis, links or long numbers.",
+  parametersJsonSchema: {
+    type: "object",
+    properties: { text: { type: "string", description: "What to say, verbatim." } },
+    required: ["text"],
+  },
+};
+
 /** Entry point, called (in the background) for each stored inbound message. */
 export async function handleCustomerMessage(conversationId: string, inboundMessageRowId: string): Promise<void> {
   await new Promise((r) => setTimeout(r, DEBOUNCE_MS));
@@ -195,6 +209,7 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
     lead: leads?.find((l) => OPEN_LEAD_STATUSES.has(l.status)) ?? null,
     products: products ?? [],
     photosSent: 0,
+    voiceNotesSent: 0,
   };
 
   if (ctx.lead && ctx.lead.status !== "in_conversation") {
@@ -234,7 +249,7 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
 
 async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
   const ai = new GoogleGenAI({ apiKey: env.geminiApiKey() });
-  const contents = toContents(history);
+  const contents = await toContents(ctx, history);
   if (!contents.length) return "";
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -243,7 +258,7 @@ async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
       contents,
       config: {
         systemInstruction: buildSystemPrompt(ctx),
-        tools: [{ functionDeclarations: tools }],
+        tools: [{ functionDeclarations: ctx.seller.ai_voice_replies === "auto" ? [...tools, voiceTool] : tools }],
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
@@ -265,15 +280,59 @@ async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
   throw new Error("Agent exceeded the maximum number of tool rounds");
 }
 
-function toContents(history: Message[]): Content[] {
+/** How a stored message reads in the model's history. */
+function messageText(m: Message): string {
+  if (m.media_url) return `[Photo sent to the customer: ${m.body}]`;
+  if (!m.media_type) return m.body;
+  if (m.media_type === "audio") {
+    const who = m.direction === "inbound" ? "Voice note from the customer" : "You sent a voice note";
+    return `[${who}${m.transcript ? `: "${m.transcript}"` : ""}]`;
+  }
+  const label = { image: "Photo", video: "Video", document: "Document", sticker: "Sticker" }[m.media_type];
+  const isPlaceholder = /^\[(Photo|Video|Sticker|Document)[^\]]*\]$/.test(m.body);
+  const parts = [
+    `${label} from the customer`,
+    m.media_filename && `file "${m.media_filename}"`,
+    m.media_mime && m.media_type === "document" && `type ${m.media_mime}`,
+    !isPlaceholder && m.body && `caption "${m.body}"`,
+    m.transcript && `content: ${m.transcript}`,
+    !m.media_path && "not saved",
+    m.media_path && !m.transcript && !geminiReadable(m.media_mime) && "(you can't open this file type; ask the customer what it contains if it matters)",
+  ].filter(Boolean);
+  return `[${parts.join(" — ")}]`;
+}
+
+const MAX_INLINE_MEDIA = 4;
+const MAX_INLINE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Maps the stored WhatsApp thread to Gemini turns. Voice notes and photos from the customer's
+ * latest burst of messages are attached as audio/images so the model hears and sees them directly.
+ */
+async function toContents(ctx: Ctx, history: Message[]): Promise<Content[]> {
+  const visible = history.filter((m) => m.sender !== "system" && m.wa_status !== "failed");
+  const lastModel = visible.map((m) => m.sender !== "customer").lastIndexOf(true);
+  const burst = new Set(
+    visible
+      .slice(lastModel + 1)
+      .filter((m) => m.media_path && geminiReadable(m.media_mime))
+      .slice(-MAX_INLINE_MEDIA)
+      .map((m) => m.id),
+  );
+
   const contents: Content[] = [];
-  for (const m of history) {
-    if (m.sender === "system" || m.wa_status === "failed") continue;
+  for (const m of visible) {
     const role = m.sender === "customer" ? "user" : "model";
-    const text = m.media_url ? `[Photo sent to the customer: ${m.body}]` : m.body;
+    const parts: Part[] = [{ text: messageText(m) }];
+    if (burst.has(m.id)) {
+      const bytes = await loadConversationMedia(ctx.db, m.media_path!);
+      if (bytes && bytes.byteLength <= MAX_INLINE_BYTES) {
+        parts.push({ inlineData: { mimeType: m.media_mime!, data: Buffer.from(bytes).toString("base64") } });
+      }
+    }
     const last = contents[contents.length - 1];
-    if (last?.role === role) last.parts!.push({ text });
-    else contents.push({ role, parts: [{ text }] });
+    if (last?.role === role) last.parts!.push(...parts);
+    else contents.push({ role, parts });
   }
   while (contents[0]?.role === "model") contents.shift();
   if (contents[contents.length - 1]?.role !== "user") return [];
@@ -346,7 +405,9 @@ ${
 - Write like a friendly human on WhatsApp: short messages, one question at a time, no markdown headings or tables. *bold* sparingly.
 - Never invent products, prices, stock, delivery times, discounts or policies. Only use the information below. If you don't know something important, say you'll check with the team and call escalate_to_human.
 - Only sell products from the catalog, at catalog prices. You cannot give discounts unless the store information explicitly allows it.
-- Customers can't see the catalog. When they ask what something looks like, or a prospect is hesitating, send photos with send_product_photos (only products that have photos). You can't see the photos yourself: never describe details that aren't in the product description.
+- Customers can't see the catalog. Send product photos with send_product_photos when they ask to see something, when you introduce or recommend a product to a prospect, or when they hesitate (only products that have photos, once per product unless asked again). You can't see the catalog photos yourself: never describe details that aren't in the product description.
+- Customers may send voice notes, photos, videos, documents (PDF…), stickers, contacts and locations. You receive the latest ones directly when the format allows (listen / look / read them); older ones appear in brackets with a transcript, description or summary. A location is a delivery-address hint: confirm the written address with the customer. If a customer's photo shows a product (e.g. a screenshot of an ad), match it to the catalog and say which product it is; if it isn't in the catalog, say so.
+${seller.ai_voice_replies === "auto" ? `- Voice notes: when the customer communicates with voice notes, or asks for audio, answer with send_voice_note (short and natural, in their language — Darija in Arabic script by default). Put exact details (prices, order recap, address) in a written message too, since they're easier to read. If the voice note already says everything, your written reply can be empty.` : "- You cannot send voice notes: answer voice notes in writing."}
 - confirm_order / create_order only after an explicit "yes" (a "Confirm" button press counts). If ambiguous, ask.
 - If an address looks incomplete, ask for the missing parts before confirming or creating an order.
 - If the customer wants to cancel, you may ask once if there is a problem you can solve, then respect their decision.
@@ -419,6 +480,8 @@ async function executeTool(ctx: Ctx, name: string, args: Record<string, unknown>
         if (patch.status === "lost") await logSystem(ctx, `Lead marked as lost by AI: ${patch.status_reason}`);
         return { ok: true };
       }
+      case "send_voice_note":
+        return await sendVoiceNote(ctx, args);
       case "send_product_photos":
         return await sendProductPhotos(ctx, args);
       case "escalate_to_human": {
@@ -542,6 +605,41 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>) {
     order.id,
   );
   return { ok: true, order_id: order.id, status: "confirmed", total: money(ctx, order.total) };
+}
+
+async function sendVoiceNote(ctx: Ctx, args: Record<string, unknown>) {
+  const { db, seller, conversation } = ctx;
+  if (seller.ai_voice_replies !== "auto") return { ok: false, error: "Voice notes are disabled for this store." };
+  if (ctx.voiceNotesSent >= 2) return { ok: false, error: "Enough voice notes in this reply." };
+  const text = String(args.text ?? "").trim().slice(0, MAX_TTS_CHARS);
+  if (!text) return { ok: false, error: "text is required" };
+
+  const row = {
+    conversation_id: conversation.id,
+    seller_id: seller.id,
+    lead_id: ctx.lead?.id ?? null,
+    direction: "outbound" as const,
+    sender: "ai" as const,
+    body: text,
+    transcript: text,
+    media_type: "audio" as const,
+    media_mime: "audio/ogg",
+  };
+  try {
+    const ogg = await synthesizeVoiceNote(text, seller.ai_voice_name);
+    const creds = sellerCreds(seller);
+    const mediaId = await uploadMedia(creds, ogg, "audio/ogg", "voice.ogg");
+    const waId = await sendAudioMessage(creds, conversation.customer_phone, mediaId, true);
+    const path = `${seller.id}/${conversation.id}/ai-${waId.replace(/[^\w.-]/g, "_")}.ogg`;
+    await storeConversationMedia(db, path, ogg, "audio/ogg").catch((e) => console.warn("[agent] voice note not archived", e));
+    await db.from("messages").insert({ ...row, media_path: path, wa_message_id: waId, wa_status: "sent" });
+    ctx.voiceNotesSent++;
+    return { ok: true, note: "Voice note delivered. Don't repeat its content in writing; only add written details if useful." };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    await db.from("messages").insert({ ...row, wa_status: "failed", error });
+    return { ok: false, error: `Voice note failed (${error}). Answer in writing instead.` };
+  }
 }
 
 async function sendProductPhotos(ctx: Ctx, args: Record<string, unknown>) {
