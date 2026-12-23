@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), var(--font-arabic), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  @apply bg-white text-zinc-900 antialiased;
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-zinc-200 bg-white shadow-sm;
+  }
+  .label {
+    @apply mb-1 block text-sm font-medium text-zinc-700;
+  }
+  .hint {
+    @apply mt-1 text-xs text-zinc-500;
+  }
+  .input {
+    @apply block w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm shadow-xs outline-none placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-800 shadow-xs hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white shadow-xs hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50;
+  }
+  .link {
+    @apply font-medium text-zinc-900 underline underline-offset-2 hover:text-zinc-600;
+  }
+  .th {
+    @apply px-4 py-2.5 text-start text-xs font-medium tracking-wide text-zinc-500 uppercase;
+  }
+  .td {
+    @apply px-4 py-3 align-top text-sm;
+  }
+}
+
+/* RTL: codes, URLs, phone numbers and code blocks always read left-to-right. */
+[dir="rtl"] .font-mono,
+[dir="rtl"] pre,
+[dir="rtl"] code,
+[dir="rtl"] input[type="url"],
+[dir="rtl"] input[type="email"],
+[dir="rtl"] input[type="password"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+[dir="rtl"] pre,
+[dir="rtl"] input.font-mono {
+  text-align: left;
+}
+[dir="rtl"] body,
+[dir="rtl"] {
+  font-family: var(--font-arabic), var(--font-geist-sans), system-ui, sans-serif;
+}
