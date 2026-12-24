@@ -1,5 +1,6 @@
 import "server-only";
 import { GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Part } from "@google/genai";
+import { normalizeValue, shortRef } from "@/lib/collection";
 import { env } from "@/lib/env";
 import { changeOrderStatus, emitOrderCreated, insertOrder } from "@/lib/order-service";
 import { computeTotal, formatMoney, resolveItems, summarizeItems } from "@/lib/orders";
@@ -7,7 +8,18 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { geminiReadable, loadConversationMedia, storeConversationMedia } from "@/lib/media";
 import { productImageUrl } from "@/lib/product-images";
 import { MAX_TTS_CHARS, synthesizeVoiceNote } from "@/lib/tts";
-import type { Conversation, Lead, Message, Order, OrderItem, Product, ProductImage, Seller } from "@/lib/types";
+import type {
+  CollectionField,
+  Conversation,
+  ConversationAttribute,
+  Lead,
+  Message,
+  Order,
+  OrderItem,
+  Product,
+  ProductImage,
+  Seller,
+} from "@/lib/types";
 import { sellerCreds, sendAudioMessage, sendImageMessage, sendTextMessage, uploadMedia } from "@/lib/whatsapp";
 
 /** Customers often send several short messages in a row: wait, then answer them together. */
@@ -28,9 +40,19 @@ interface Ctx {
   orders: OrderWithItems[];
   lead: Lead | null;
   products: CatalogProduct[];
+  /** Active fields the store wants collected, in display order. */
+  fields: CollectionField[];
+  /** Values already collected in this conversation, by field id. */
+  attributes: Map<string, ConversationAttribute>;
+  /** The thread as the model sees it (oldest first). */
+  history: Message[];
   photosSent: number;
   voiceNotesSent: number;
+  /** Set by a tool: stop the AI and send the store's handoff message instead of a generated reply. */
+  handoff: Handoff | null;
 }
+
+type Handoff = { kind: "complete" } | { kind: "human"; reason: string };
 
 const itemsSchema = {
   type: "array",
@@ -128,7 +150,7 @@ const tools: FunctionDeclaration[] = [
   {
     name: "escalate_to_human",
     description:
-      "Hand the conversation to the store team (the AI stops replying). Use when the customer asks for a human, is upset, has a complaint/refund request, or asks something important you can't answer from the provided information.",
+      "Hand the conversation to the store team: you stop replying and the store's fixed handoff message is sent to the customer automatically (don't write a goodbye yourself). Use when the customer asks to talk to a human / a real person / the owner, is upset, has a complaint/refund request, or asks something important you can't answer from the provided information.",
     parametersJsonSchema: {
       type: "object",
       properties: { reason: { type: "string", description: "Short summary for the store team, in English." } },
@@ -136,6 +158,25 @@ const tools: FunctionDeclaration[] = [
     },
   },
 ];
+
+const collectTool: FunctionDeclaration = {
+  name: "save_customer_info",
+  description:
+    "Save one piece of information the store asked you to collect (see \"Information to collect\"). Call it as soon as the customer gives it, even unprompted or in a voice note or photo, and again if they correct it. Call it once per field (you may call it several times in one turn).",
+  parametersJsonSchema: {
+    type: "object",
+    properties: {
+      field: { type: "string", description: "The field's ref, e.g. \"a1b2c3d4\"." },
+      value: {
+        type: "string",
+        description:
+          "The answer, in the customer's words (keep names and addresses as written). Number fields: digits only. Date fields: YYYY-MM-DD. Choice fields: exactly one of the allowed answers. Photo fields: a short description of what the photo shows.",
+      },
+      image_ref: { type: "string", description: "Photo fields only: the ref of the customer's photo message." },
+    },
+    required: ["field"],
+  },
+};
 
 const voiceTool: FunctionDeclaration = {
   name: "send_voice_note",
@@ -167,7 +208,7 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
   if (!conversation || conversation.ai_paused) return;
 
   const since = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString();
-  const [{ data: seller }, { data: orders }, { data: leads }, { data: products }, { data: history }] = await Promise.all([
+  const [{ data: seller }, { data: orders }, { data: leads }, { data: products }, { data: history }, { data: fields }, { data: attributes }] = await Promise.all([
     db.from("sellers").select("*").eq("id", conversation.seller_id).single<Seller>(),
     db
       .from("orders")
@@ -198,6 +239,15 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
       .order("created_at", { ascending: false })
       .limit(HISTORY_LIMIT)
       .returns<Message[]>(),
+    db
+      .from("collection_fields")
+      .select("*")
+      .eq("seller_id", conversation.seller_id)
+      .eq("active", true)
+      .order("position")
+      .order("created_at")
+      .returns<CollectionField[]>(),
+    db.from("conversation_attributes").select("*").eq("conversation_id", conversationId).returns<ConversationAttribute[]>(),
   ]);
   if (!seller || seller.suspended) return;
 
@@ -208,9 +258,20 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
     orders: orders ?? [],
     lead: leads?.find((l) => OPEN_LEAD_STATUSES.has(l.status)) ?? null,
     products: products ?? [],
+    fields: fields ?? [],
+    attributes: new Map((attributes ?? []).map((a) => [a.field_id, a])),
+    history: (history ?? []).reverse(),
     photosSent: 0,
     voiceNotesSent: 0,
+    handoff: null,
   };
+
+  // Everything required was already collected (e.g. by the seller, or a field was removed):
+  // hand off without asking the model. Once sent, a seller who resumes the AI gets normal replies.
+  if (conversation.is_hot && !conversation.hot_handoff_at) {
+    await handOff(ctx, { kind: "complete" });
+    return;
+  }
 
   if (ctx.lead && ctx.lead.status !== "in_conversation") {
     await db.from("leads").update({ status: "in_conversation", status_reason: null }).eq("id", ctx.lead.id);
@@ -219,12 +280,16 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
 
   let reply: string;
   try {
-    reply = await runAgent(ctx, (history ?? []).reverse());
+    reply = await runAgent(ctx);
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     console.error(`[agent] conversation ${conversationId}:`, error);
     await logSystem(ctx, "The AI assistant failed to reply. Please answer the customer manually.", error);
     await flagAttention(ctx, `AI error: ${error}`);
+    return;
+  }
+  if (ctx.handoff) {
+    await handOff(ctx, ctx.handoff);
     return;
   }
   if (!reply.trim()) return;
@@ -247,9 +312,14 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
   await db.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", conversation.id);
 }
 
-async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
+async function runAgent(ctx: Ctx): Promise<string> {
   const ai = new GoogleGenAI({ apiKey: env.geminiApiKey() });
-  const contents = await toContents(ctx, history);
+  const contents = await toContents(ctx, ctx.history);
+  const functionDeclarations = [
+    ...tools,
+    ...(ctx.fields.length ? [collectTool] : []),
+    ...(ctx.seller.ai_voice_replies === "auto" ? [voiceTool] : []),
+  ];
   if (!contents.length) return "";
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -258,7 +328,7 @@ async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
       contents,
       config: {
         systemInstruction: buildSystemPrompt(ctx),
-        tools: [{ functionDeclarations: ctx.seller.ai_voice_replies === "auto" ? [...tools, voiceTool] : tools }],
+        tools: [{ functionDeclarations }],
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
@@ -276,8 +346,19 @@ async function runAgent(ctx: Ctx, history: Message[]): Promise<string> {
       responses.push({ functionResponse: { id: call.id, name: call.name, response: result } });
     }
     contents.push({ role: "user", parts: responses });
+    // The conversation goes to the team: the fixed handoff message replaces the model's reply.
+    if (ctx.handoff) return "";
   }
   throw new Error("Agent exceeded the maximum number of tool rounds");
+}
+
+/** A customer photo that can be saved as the value of a photo field. */
+function isCustomerPhoto(m: Message) {
+  return (
+    m.direction === "inbound" &&
+    !!m.media_path &&
+    (m.media_type === "image" || (m.media_type === "document" && !!m.media_mime?.startsWith("image/")))
+  );
 }
 
 /** How a stored message reads in the model's history. */
@@ -292,6 +373,7 @@ function messageText(m: Message): string {
   const isPlaceholder = /^\[(Photo|Video|Sticker|Document)[^\]]*\]$/.test(m.body);
   const parts = [
     `${label} from the customer`,
+    isCustomerPhoto(m) && `ref ${shortRef(m.id)}`,
     m.media_filename && `file "${m.media_filename}"`,
     m.media_mime && m.media_type === "document" && `type ${m.media_mime}`,
     !isPlaceholder && m.body && `caption "${m.body}"`,
@@ -393,7 +475,7 @@ ${
       : `- Help the customer: answer questions about the store and products, help with their orders, and if they want to buy something new, collect what's needed and use create_order.`
 }
 - Record useful qualification info with update_lead when talking to a prospect.
-
+${ctx.fields.length ? "- Collect the information listed in \"Information to collect\" and save each piece with save_customer_info.\n" : ""}
 # Language
 - Your main language is **Moroccan Darija** (الدارجة المغربية). Speak it naturally, like a friendly Moroccan shop assistant — not Modern Standard Arabic, not Middle-Eastern dialects. Use everyday Moroccan words and expressions (e.g. سلام، مرحبا بيك، واخا، بزاف، شحال، فين، دابا، غادي، الطلبية ديالك، التوصيل، الله يخليك، بصحتك).
 - Match the script the customer uses: if they write Darija in Latin letters / "Arabizi" (e.g. "salam, bghit n3ref taman"), answer in Latin letters the same way; if they write in Arabic script, answer in Arabic script. If you can't tell (e.g. they only pressed a button, sent "ok" or an emoji), answer in Darija with Arabic script.
@@ -404,6 +486,7 @@ ${
 # Rules
 - Write like a friendly human on WhatsApp: short messages, one question at a time, no markdown headings or tables. *bold* sparingly.
 - Never invent products, prices, stock, delivery times, discounts or policies. Only use the information below. If you don't know something important, say you'll check with the team and call escalate_to_human.
+- If the customer asks to talk to a human, a real person, an advisor or the owner, call escalate_to_human right away (don't try to keep them talking to you).
 - Only sell products from the catalog, at catalog prices. You cannot give discounts unless the store information explicitly allows it.
 - Customers can't see the catalog. Send product photos with send_product_photos when they ask to see something, when you introduce or recommend a product to a prospect, or when they hesitate (only products that have photos, once per product unless asked again). You can't see the catalog photos yourself: never describe details that aren't in the product description.
 - Customers may send voice notes, photos, videos, documents (PDF…), stickers, contacts and locations. You receive the latest ones directly when the format allows (listen / look / read them); older ones appear in brackets with a transcript, description or summary. A location is a delivery-address hint: confirm the written address with the customer. If a customer's photo shows a product (e.g. a screenshot of an ad), match it to the catalog and say which product it is; if it isn't in the catalog, say so.
@@ -433,8 +516,54 @@ ${leadText}
 
 # This customer's recent orders
 ${ordersText}
-
+${collectionSection(ctx)}
 Current date and time: ${new Date().toISOString()}`;
+}
+
+const TYPE_HINT: Record<CollectionField["type"], string> = {
+  text: "text",
+  number: "number (save digits only)",
+  date: "date (save as YYYY-MM-DD; convert relative dates like \"next Friday\" using the current date)",
+  choice: "choice",
+  image: "photo (ask the customer to send it on WhatsApp)",
+  phone: "phone number (digits with country code)",
+};
+
+/** Phone fields default to the customer's WhatsApp number. */
+function isCollected(ctx: Ctx, f: CollectionField) {
+  return f.type === "phone" || ctx.attributes.has(f.id);
+}
+
+function collectionSection(ctx: Ctx): string {
+  if (!ctx.fields.length) return "";
+  const required = ctx.fields.filter((f) => f.required);
+  const done = required.filter((f) => isCollected(ctx, f)).length;
+  const lines = ctx.fields.map((f) => {
+    const a = ctx.attributes.get(f.id);
+    const status = a
+      ? `COLLECTED: ${f.type === "image" ? `photo received${a.value ? ` (${a.value})` : ""}` : f.type === "phone" ? `+${a.value}` : `"${a.value}"`}`
+      : f.type === "phone"
+        ? `COLLECTED: +${ctx.conversation.customer_phone} (their WhatsApp number; don't ask for it, only save another number if they give one to be contacted on)`
+        : "MISSING";
+    return [
+      `- [ref ${shortRef(f.id)}] ${f.label} — ${TYPE_HINT[f.type]}, ${f.required ? "required" : "optional"} — ${status}`,
+      f.type === "choice" && `  Allowed answers: ${f.options.join(" | ")}`,
+      f.description.trim() && `  Store's note: ${f.description.trim().replace(/\n+/g, " ")}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+  return `
+# Information to collect
+The store needs this information from the customer. Progress: ${done}/${required.length} required collected.
+- Gather it naturally while helping them: one question at a time, in the flow of the conversation, never as a questionnaire or a list of questions. If an order confirmation is pending, settle that first.
+- Save each piece with save_customer_info as soon as the customer gives it, even unprompted (it may be in a voice note, a caption or a photo). If they correct something, save it again. Never ask again for something already collected.
+- For photo fields, ask the customer to send a photo; their photos appear in the history with a ref (e.g. "Photo from the customer — ref 1a2b3c4d"): pass that ref as image_ref. Only save a photo that really shows what the field asks for.
+- Don't invent or guess values. If an answer is unclear, ask.
+- Optional fields: ask only if it fits the conversation.
+- As soon as every required item is saved, the conversation is handed to the store team automatically and a fixed message is sent to the customer: you won't reply again, so don't announce it or say goodbye yourself.
+${lines.join("\n")}
+`;
 }
 
 function findOrder(ctx: Ctx, id: unknown) {
@@ -480,19 +609,16 @@ async function executeTool(ctx: Ctx, name: string, args: Record<string, unknown>
         if (patch.status === "lost") await logSystem(ctx, `Lead marked as lost by AI: ${patch.status_reason}`);
         return { ok: true };
       }
+      case "save_customer_info":
+        return await saveCustomerInfo(ctx, args);
       case "send_voice_note":
         return await sendVoiceNote(ctx, args);
       case "send_product_photos":
         return await sendProductPhotos(ctx, args);
       case "escalate_to_human": {
         const reason = String(args.reason ?? "").slice(0, 500) || "Escalated by AI";
-        await db
-          .from("conversations")
-          .update({ ai_paused: true, needs_attention: true, attention_reason: reason })
-          .eq("id", ctx.conversation.id);
-        ctx.conversation.ai_paused = true;
-        await logSystem(ctx, `AI handed the conversation to the store team: ${reason}`);
-        return { ok: true, note: "The store team was notified. Tell the customer someone will get back to them soon." };
+        ctx.handoff = { kind: "human", reason };
+        return { ok: true, note: "The store team was notified and the store's handoff message will be sent. Don't write anything else." };
       }
       default:
         return { ok: false, error: `Unknown tool ${name}` };
@@ -607,6 +733,55 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>) {
   return { ok: true, order_id: order.id, status: "confirmed", total: money(ctx, order.total) };
 }
 
+async function saveCustomerInfo(ctx: Ctx, args: Record<string, unknown>) {
+  const { db, seller, conversation } = ctx;
+  const ref = String(args.field ?? "").trim().toLowerCase();
+  const field = ref ? ctx.fields.find((f) => f.id.startsWith(ref)) : undefined;
+  if (!field) return { ok: false, error: `Unknown field "${ref}". Use a ref from "Information to collect".` };
+
+  let value: string | null;
+  let messageId: string | null = null;
+  if (field.type === "image") {
+    const imageRef = String(args.image_ref ?? "").trim().toLowerCase();
+    const photo = imageRef ? ctx.history.find((m) => m.id.startsWith(imageRef) && isCustomerPhoto(m)) : undefined;
+    if (!photo) return { ok: false, error: "image_ref must be the ref of a photo the customer sent in this conversation." };
+    messageId = photo.id;
+    value = String(args.value ?? "").trim().slice(0, 300) || null;
+  } else {
+    const parsed = normalizeValue(field, args.value);
+    if ("error" in parsed) return { ok: false, error: parsed.message };
+    value = parsed.value;
+  }
+
+  const { data: saved, error } = await db
+    .from("conversation_attributes")
+    .upsert(
+      { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value, message_id: messageId, source: "ai" },
+      { onConflict: "conversation_id,field_id" },
+    )
+    .select("*")
+    .single<ConversationAttribute>();
+  if (error || !saved) throw new Error(error?.message ?? "Could not save the value");
+  ctx.attributes.set(field.id, saved);
+
+  const missing = ctx.fields.filter((f) => f.required && !isCollected(ctx, f)).map((f) => f.label);
+  const required = ctx.fields.filter((f) => f.required).length;
+  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at) {
+    ctx.handoff = { kind: "complete" };
+    return {
+      ok: true,
+      all_required_collected: true,
+      note: "Everything the store needs is collected. The conversation goes to the store team and their handoff message is sent automatically. Don't write anything else.",
+    };
+  }
+  return {
+    ok: true,
+    saved: { field: field.label, value: value ?? "(photo)" },
+    progress: `${required - missing.length}/${required} required collected`,
+    ...(missing.length ? { still_missing: missing } : { all_required_collected: true }),
+  };
+}
+
 async function sendVoiceNote(ctx: Ctx, args: Record<string, unknown>) {
   const { db, seller, conversation } = ctx;
   if (seller.ai_voice_replies !== "auto") return { ok: false, error: "Voice notes are disabled for this store." };
@@ -679,6 +854,52 @@ async function sendProductPhotos(ctx: Ctx, args: Record<string, unknown>) {
   return sent
     ? { ok: true, sent, note: "Photos were delivered. Your text reply arrives after them; don't say 'here are the photos' as if attaching them." }
     : { ok: false, error: "Sending the photos failed." };
+}
+
+/**
+ * Stops the AI on this conversation, flags it for the team and sends the store's fixed handoff message
+ * (the customer just wrote, so WhatsApp's 24h reply window is open).
+ */
+async function handOff(ctx: Ctx, handoff: Handoff) {
+  const { db, seller, conversation } = ctx;
+  const now = new Date().toISOString();
+  const reason = handoff.kind === "complete" ? "All required information collected: follow up with the customer." : handoff.reason;
+  await db
+    .from("conversations")
+    .update({
+      ai_paused: true,
+      needs_attention: true,
+      attention_reason: reason,
+      last_message_at: now,
+      ...(handoff.kind === "complete" ? { hot_handoff_at: now } : {}),
+    })
+    .eq("id", conversation.id);
+  conversation.ai_paused = true;
+  await logSystem(
+    ctx,
+    handoff.kind === "complete"
+      ? "AI stopped: all required information was collected. Your handoff message was sent; the conversation is yours."
+      : `AI handed the conversation to the store team: ${reason}`,
+  );
+
+  const body = seller.handoff_message.trim();
+  if (!body) return;
+  const row = {
+    conversation_id: conversation.id,
+    seller_id: seller.id,
+    lead_id: ctx.lead?.id ?? null,
+    direction: "outbound" as const,
+    sender: "ai" as const,
+    body,
+  };
+  try {
+    const waId = await sendTextMessage(sellerCreds(seller), conversation.customer_phone, body);
+    await db.from("messages").insert({ ...row, wa_message_id: waId, wa_status: "sent" });
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    await db.from("messages").insert({ ...row, wa_status: "failed", error });
+    await flagAttention(ctx, `Could not send the handoff message: ${error}`);
+  }
 }
 
 const short = (id: string) => id.slice(0, 8).toUpperCase();

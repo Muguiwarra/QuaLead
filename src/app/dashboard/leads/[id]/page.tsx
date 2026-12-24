@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { CollectedInfo } from "@/components/collected-info";
 import { ConversationThread } from "@/components/conversation-thread";
 import { Ltr } from "@/components/ltr";
 import { LeadBadge } from "@/components/status-badge";
@@ -53,26 +54,29 @@ export default async function LeadPage({ params }: PageProps<"/dashboard/leads/[
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
-        <section className="card h-fit space-y-3 p-5 text-sm">
-          <h2 className="font-medium">{t.lead.prospect}</h2>
-          <Info label={t.lead.phone}>
-            <a href={`https://wa.me/${lead.customer_phone}`} target="_blank" className="link"><Ltr>+{lead.customer_phone}</Ltr></a>
-          </Info>
-          <Info label={t.lead.interest}><span dir="auto">{lead.product_interest || "—"}</span></Info>
-          <Info label={t.lead.aiNotes}><span dir="auto" className="whitespace-pre-line">{lead.notes || "—"}</span></Info>
-          {ref && (
-            <Info label={t.lead.ad}>
-              {ref.headline && <b dir="auto" className="block">{ref.headline}</b>}
-              {ref.body && <span dir="auto" className="block text-zinc-600">{ref.body}</span>}
-              {ref.source_url && <a href={ref.source_url} target="_blank" className="link text-xs">{t.lead.openAd}</a>}
+        <div className="h-fit space-y-6">
+          <section className="card space-y-3 p-5 text-sm">
+            <h2 className="font-medium">{t.lead.prospect}</h2>
+            <Info label={t.lead.phone}>
+              <a href={`https://wa.me/${lead.customer_phone}`} target="_blank" className="link"><Ltr>+{lead.customer_phone}</Ltr></a>
             </Info>
-          )}
-          {lead.extra && Object.keys(lead.extra).length > 0 && (
-            <Info label={t.lead.extra}>
-              <pre className="overflow-x-auto rounded bg-zinc-50 p-2 text-xs">{JSON.stringify(lead.extra, null, 2)}</pre>
-            </Info>
-          )}
-        </section>
+            <Info label={t.lead.interest}><span dir="auto">{lead.product_interest || "—"}</span></Info>
+            <Info label={t.lead.aiNotes}><span dir="auto" className="whitespace-pre-line">{lead.notes || "—"}</span></Info>
+            {ref && (
+              <Info label={t.lead.ad}>
+                {ref.headline && <b dir="auto" className="block">{ref.headline}</b>}
+                {ref.body && <span dir="auto" className="block text-zinc-600">{ref.body}</span>}
+                {ref.source_url && <a href={ref.source_url} target="_blank" className="link text-xs">{t.lead.openAd}</a>}
+              </Info>
+            )}
+            {lead.extra && Object.keys(lead.extra).length > 0 && (
+              <Info label={t.lead.extra}>
+                <pre className="overflow-x-auto rounded bg-zinc-50 p-2 text-xs">{JSON.stringify(lead.extra, null, 2)}</pre>
+              </Info>
+            )}
+          </section>
+          {conversation && <CollectedInfo conversation={conversation} path={`/dashboard/leads/${id}`} />}
+        </div>
         {conversation && <ConversationThread conversation={conversation} messages={messages} path={`/dashboard/leads/${id}`} />}
       </div>
     </div>

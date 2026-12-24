@@ -16,6 +16,7 @@ export interface Seller {
   ai_handle_inbound: boolean;
   ai_voice_replies: "off" | "auto";
   ai_voice_name: string;
+  handoff_message: string;  // sent instead of an AI reply when the conversation is handed to the team
   wa_phone_number_id: string | null;
   wa_business_account_id: string | null;
   wa_access_token_enc: string | null;
@@ -66,7 +67,42 @@ export interface Conversation {
   attention_reason: string | null;
   last_customer_message_at: string | null;
   last_message_at: string | null;
+  info_collected: number;   // required fields with a value
+  info_required: number;    // active required fields of the store
+  is_hot: boolean;          // every required field collected
+  hot_at: string | null;
+  hot_handoff_at: string | null;  // handoff message sent for the current hot state
   created_at: string;
+}
+
+export type FieldType = "text" | "number" | "date" | "choice" | "image" | "phone";
+export const FIELD_TYPES: FieldType[] = ["text", "phone", "number", "date", "choice", "image"];
+
+/** Information the store wants the AI to collect from customers. */
+export interface CollectionField {
+  id: string;
+  seller_id: string;
+  label: string;
+  description: string;
+  type: FieldType;
+  options: string[];
+  required: boolean;
+  active: boolean;
+  position: number;
+  created_at: string;
+}
+
+/** A collected value. Images point to the customer's photo message. */
+export interface ConversationAttribute {
+  id: string;
+  conversation_id: string;
+  seller_id: string;
+  field_id: string;
+  value: string | null;
+  message_id: string | null;
+  source: "ai" | "seller";
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AdReferral {

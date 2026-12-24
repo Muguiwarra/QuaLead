@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { CollectedInfo } from "@/components/collected-info";
 import { ConversationThread } from "@/components/conversation-thread";
 import { LeadBadge, StatusBadge } from "@/components/status-badge";
 import { intlLocale } from "@/i18n/config";
@@ -28,6 +29,7 @@ export default async function ConversationPage({ params }: PageProps<"/dashboard
       <Link href="/dashboard/conversations" className="text-sm text-zinc-500 hover:text-zinc-900">{t.inbox.back}</Link>
       <div className="grid gap-6 lg:grid-cols-[1fr_1.6fr]">
         <div className="space-y-6">
+          <CollectedInfo conversation={conversation} path={`/dashboard/conversations/${id}`} />
           <section className="card p-5">
             <h2 className="mb-3 font-medium">{t.inbox.orders}</h2>
             <ul className="space-y-2 text-sm">

@@ -14,6 +14,7 @@ async function Nav() {
       <NavLink href="/dashboard/leads">{t.nav.leads}</NavLink>
       <NavLink href="/dashboard/conversations">{t.nav.inbox}</NavLink>
       <NavLink href="/dashboard/products">{t.nav.products}</NavLink>
+      <NavLink href="/dashboard/fields">{t.nav.fields}</NavLink>
       <NavLink href="/dashboard/settings">{t.nav.settings}</NavLink>
       <NavLink href="/dashboard/api-docs">{t.nav.api}</NavLink>
     </>

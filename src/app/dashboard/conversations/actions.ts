@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { normalizeValue } from "@/lib/collection";
 import { getCurrentSeller } from "@/lib/seller";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { Conversation } from "@/lib/types";
+import type { CollectionField, Conversation } from "@/lib/types";
 import { sellerCreds, sendTextMessage } from "@/lib/whatsapp";
 
 async function ownConversation(conversationId: string) {
@@ -45,5 +46,40 @@ export async function sendManualReply(conversationId: string, revalidate: string
     await db.from("messages").insert({ ...row, wa_status: "failed", error: e instanceof Error ? e.message : String(e) });
   }
   await db.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", conversation.id);
+  revalidatePath(revalidate);
+}
+
+async function ownField(sellerId: string, fieldId: string) {
+  const { supabase } = await getCurrentSeller();
+  const { data } = await supabase.from("collection_fields").select("*").eq("id", fieldId).maybeSingle<CollectionField>();
+  if (!data || data.seller_id !== sellerId) throw new Error("Field not found");
+  return data;
+}
+
+/** The seller fills in or corrects a collected value (photos can only be cleared). */
+export async function setAttribute(conversationId: string, fieldId: string, revalidate: string, formData: FormData) {
+  const { seller, conversation } = await ownConversation(conversationId);
+  const field = await ownField(seller.id, fieldId);
+  if (field.type === "image") return;
+  const parsed = normalizeValue(field, formData.get("value"));
+  const db = createAdminClient();
+  if ("error" in parsed) {
+    if (parsed.error === "empty") {
+      await db.from("conversation_attributes").delete().eq("conversation_id", conversation.id).eq("field_id", field.id);
+      revalidatePath(revalidate);
+    }
+    return;
+  }
+  await db.from("conversation_attributes").upsert(
+    { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value: parsed.value, message_id: null, source: "seller" },
+    { onConflict: "conversation_id,field_id" },
+  );
+  revalidatePath(revalidate);
+}
+
+export async function clearAttribute(conversationId: string, fieldId: string, revalidate: string) {
+  const { seller, conversation } = await ownConversation(conversationId);
+  const field = await ownField(seller.id, fieldId);
+  await createAdminClient().from("conversation_attributes").delete().eq("conversation_id", conversation.id).eq("field_id", field.id);
   revalidatePath(revalidate);
 }
