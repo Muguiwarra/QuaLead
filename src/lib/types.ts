@@ -16,7 +16,8 @@ export interface Seller {
   ai_handle_inbound: boolean;
   ai_voice_replies: "off" | "auto";
   ai_voice_name: string;
-  handoff_message: string;  // sent instead of an AI reply when the conversation is handed to the team
+  handoff_message: string;  // sent after the AI's last reply when the conversation is handed to the team
+  confirmation_attempts: number;  // times the AI asks to confirm an order once everything is collected (1–5)
   wa_phone_number_id: string | null;
   wa_business_account_id: string | null;
   wa_access_token_enc: string | null;
@@ -72,6 +73,7 @@ export interface Conversation {
   is_hot: boolean;          // every required field collected
   hot_at: string | null;
   hot_handoff_at: string | null;  // handoff message sent for the current hot state
+  confirmation_asks: number;      // times the AI asked to confirm the pending order since it arrived
   created_at: string;
 }
 

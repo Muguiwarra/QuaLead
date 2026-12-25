@@ -281,10 +281,13 @@ export const en = {
   handoff: {
     title: "Handoff message",
     subtitle: "A fixed message sent instead of an AI reply when the conversation is handed to your team. The AI stops replying in that conversation until you click “Resume AI”.",
-    whenComplete: "When every required piece of information is collected (the conversation turns hot).",
+    whenComplete: "When every required piece of information is collected (the conversation turns hot). If an order still awaits confirmation, the AI first asks the customer to confirm it (see below).",
     whenHuman: "When the customer asks to talk to a human, or the AI can't help (complaint, question it can't answer…).",
     message: "Message",
     hint: "Sent as is, so write it in your customers' language. {max} characters max.",
+    attempts: "Confirmation requests before handoff",
+    attemptsOption: "{count} time(s)",
+    attemptsHint: "When everything is collected but the customer's order still awaits confirmation, the AI asks them to confirm this many times (one request per reply) before handing over to your team. The order stays “Awaiting confirmation” if they don't answer clearly.",
   },
   channel: {
     whatsapp: "WhatsApp",

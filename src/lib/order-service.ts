@@ -91,6 +91,8 @@ export async function insertOrder(
     await db.from("orders").delete().eq("id", order.id);
     throw new Error(`Could not save order items: ${itemsError.message}`);
   }
+  // A new order starts a new round of confirmation requests.
+  await db.from("conversations").update({ confirmation_asks: 0 }).eq("id", input.conversationId);
   return order;
 }
 

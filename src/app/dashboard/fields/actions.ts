@@ -116,8 +116,13 @@ export async function saveHandoffMessage(_prev: HandoffState, formData: FormData
   const [{ seller }, { t }] = await Promise.all([getCurrentSeller(), getI18n()]);
   const message = String(formData.get("handoff_message") ?? "").trim();
   if (!message || message.length > MAX_HANDOFF_CHARS) return { error: fmt(t.errors.handoffMessage, { max: MAX_HANDOFF_CHARS }) };
+  const attempts = Math.round(Number(formData.get("confirmation_attempts") ?? 3));
+  if (!Number.isFinite(attempts) || attempts < 1 || attempts > 5) return { error: t.errors.invalid };
   // Sellers can't write their own row through RLS (it holds credentials): server code updates it.
-  const { error } = await createAdminClient().from("sellers").update({ handoff_message: message }).eq("id", seller.id);
+  const { error } = await createAdminClient()
+    .from("sellers")
+    .update({ handoff_message: message, confirmation_attempts: attempts })
+    .eq("id", seller.id);
   if (error) return { error: error.message };
   revalidatePath(PATH);
   return { ok: true };

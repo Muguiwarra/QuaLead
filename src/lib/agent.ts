@@ -1,5 +1,5 @@
 import "server-only";
-import { GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Part } from "@google/genai";
+import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Part } from "@google/genai";
 import { normalizeValue, shortRef } from "@/lib/collection";
 import { runInBackground } from "@/lib/background";
 import { env } from "@/lib/env";
@@ -269,7 +269,8 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
 
   // Everything required was already collected (e.g. by the seller, or a field was removed):
   // hand off without asking the model. Once sent, a seller who resumes the AI gets normal replies.
-  if (conversation.is_hot && !conversation.hot_handoff_at && !hasOpenOrders(ctx)) {
+  // With an order still awaiting confirmation, the AI first asks for it (up to the store's number of attempts).
+  if (conversation.is_hot && !conversation.hot_handoff_at && (!hasOpenOrders(ctx) || confirmAsksLeft(ctx) <= 0)) {
     await handOff(ctx, { kind: "complete" });
     return;
   }
@@ -289,12 +290,44 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
     await flagAttention(ctx, `AI error: ${error}`);
     return;
   }
-  if (ctx.handoff) {
-    await handOff(ctx, ctx.handoff);
-    return;
+  if (!ctx.handoff && !conversation.hot_handoff_at && isComplete(ctx)) {
+    if (!hasOpenOrders(ctx)) {
+      // e.g. the customer just confirmed (or cancelled) the order: the team takes over now.
+      ctx.handoff = { kind: "complete" };
+    } else {
+      // This reply asked for the confirmation: count it, and hand off after the last attempt.
+      const asks = (conversation.confirmation_asks ?? 0) + 1;
+      await db.from("conversations").update({ confirmation_asks: asks }).eq("id", conversation.id);
+      conversation.confirmation_asks = asks;
+      if (confirmAsksLeft(ctx) <= 0) ctx.handoff = { kind: "complete" };
+    }
   }
-  if (!reply.trim()) return;
 
+  // A voice note already said it: don't repeat it in writing, only send links (they can't be spoken).
+  let text = reply.trim();
+  if (text && ctx.voiceNotesSent > 0) {
+    const links = [...new Set((text.match(/https?:\/\/[^\s)>\]]+/g) ?? []).map((l) => l.replace(/[.,;:!?»"']+$/, "")))];
+    text = links.join("\n");
+  }
+
+  // On a handoff, the AI's reply (answers, links…) goes out first, then the store's fixed handoff message.
+  if (text) await sendReply(ctx, text);
+  if (ctx.handoff) await handOff(ctx, ctx.handoff);
+}
+
+/** Every required info field has a value. */
+function isComplete(ctx: Ctx) {
+  const required = ctx.fields.filter((f) => f.required);
+  return required.length > 0 && required.every((f) => isCollected(ctx, f));
+}
+
+/** How many more times the AI may ask to confirm the pending order before handing off. */
+function confirmAsksLeft(ctx: Ctx) {
+  return Math.max(1, Math.min(5, ctx.seller.confirmation_attempts ?? 3)) - (ctx.conversation.confirmation_asks ?? 0);
+}
+
+async function sendReply(ctx: Ctx, reply: string) {
+  const { db, seller, conversation } = ctx;
   const row = {
     conversation_id: conversation.id,
     seller_id: seller.id,
@@ -324,17 +357,20 @@ async function runAgent(ctx: Ctx): Promise<string> {
   if (!contents.length) return "";
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    // Once the conversation is handed off, the AI only writes its last reply (no more actions).
+    const lastWord = !!ctx.handoff;
     const res = await ai.models.generateContent({
       model: env.geminiModel(),
       contents,
       config: {
         systemInstruction: buildSystemPrompt(ctx),
         tools: [{ functionDeclarations }],
+        ...(lastWord ? { toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.NONE } } } : {}),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
-    const calls = res.functionCalls ?? [];
+    const calls = lastWord ? [] : (res.functionCalls ?? []);
     if (!calls.length) return (res.text ?? "").trim();
 
     // Keep the model turn verbatim: Gemini 3 needs its thought signatures back.
@@ -347,8 +383,6 @@ async function runAgent(ctx: Ctx): Promise<string> {
       responses.push({ functionResponse: { id: call.id, name: call.name, response: result } });
     }
     contents.push({ role: "user", parts: responses });
-    // The conversation goes to the team: the fixed handoff message replaces the model's reply.
-    if (ctx.handoff) return "";
   }
   throw new Error("Agent exceeded the maximum number of tool rounds");
 }
@@ -362,8 +396,18 @@ function isCustomerPhoto(m: Message) {
   );
 }
 
+/** A WhatsApp template delivered to the customer (order confirmation, lead follow-up). */
+function isSentTemplate(m: Message) {
+  return m.sender === "system" && !!m.wa_message_id && m.direction === "outbound";
+}
+
 /** How a stored message reads in the model's history. */
 function messageText(m: Message): string {
+  if (isSentTemplate(m)) {
+    // Stored as "<label>:\n<rendered template>"; older rows only have a summary.
+    const i = m.body.indexOf(":\n");
+    return `[WhatsApp template message you sent to the customer: ${i >= 0 ? m.body.slice(i + 2) : m.body}]`;
+  }
   if (m.media_url) return `[Photo sent to the customer: ${m.body}]`;
   if (!m.media_type) return m.body;
   if (m.media_type === "audio") {
@@ -393,7 +437,8 @@ const MAX_INLINE_BYTES = 8 * 1024 * 1024;
  * latest burst of messages are attached as audio/images so the model hears and sees them directly.
  */
 async function toContents(ctx: Ctx, history: Message[]): Promise<Content[]> {
-  const visible = history.filter((m) => m.sender !== "system" && m.wa_status !== "failed");
+  // Template messages that reached the customer are logged as "system": the AI must see them too.
+  const visible = history.filter((m) => (m.sender !== "system" || isSentTemplate(m)) && m.wa_status !== "failed");
   const lastModel = visible.map((m) => m.sender !== "customer").lastIndexOf(true);
   const burst = new Set(
     visible
@@ -487,11 +532,17 @@ ${ref ? `- Ad they clicked: ${[ref.headline, ref.body].filter(Boolean).join(" �
     : "(not a new prospect)";
 
   const awaiting = orders.filter((o) => OPEN_ORDER_STATUSES.has(o.status));
+  const attempts = Math.max(1, Math.min(5, seller.confirmation_attempts ?? 3));
+  const attempt = (conversation.confirmation_asks ?? 0) + 1;
+  const confirmGoal =
+    awaiting.length && isComplete(ctx) && !conversation.hot_handoff_at
+      ? `- IMPORTANT: everything the store needs is already collected. Your only goal now is a clear confirmation (or cancellation) of the pending order. In this reply, answer the customer's question if any, then recap the order briefly (items, total, delivery address) and ask them to confirm. This is request ${attempt} of ${attempts}.${attempt >= attempts ? " It's the last one: after your reply the conversation goes to the store team (don't announce it)." : ""} When they confirm, call confirm_order; if they refuse, cancel_order.\n`
+      : "";
 
   return `You are the WhatsApp sales & order-confirmation assistant of the online store "${seller.store_name}". You chat with customers on the store's WhatsApp number.
 
 # What to do in this conversation
-${
+${confirmGoal}${
   awaiting.length
     ? `- The customer has ${awaiting.length} order(s) waiting for confirmation (see below). A WhatsApp template was sent asking them to confirm. Your priority is to get a clear decision: confirm, change, or cancel.`
     : lead
@@ -514,7 +565,7 @@ ${ctx.fields.length ? "- Collect the information listed in \"Information to coll
 - Only sell products from the catalog, at catalog prices. You cannot give discounts unless the store information explicitly allows it.
 - Customers can't see the catalog. Send product photos with send_product_photos when they ask to see something, when you introduce or recommend a product to a prospect, or when they hesitate (only products that have photos, once per product unless asked again). You can't see the catalog photos yourself: never describe details that aren't in the product description.
 - Customers may send voice notes, photos, videos, documents (PDF…), stickers, contacts and locations. You receive the latest ones directly when the format allows (listen / look / read them); older ones appear in brackets with a transcript, description or summary. A location is a delivery-address hint: confirm the written address with the customer. If a customer's photo shows a product (e.g. a screenshot of an ad), match it to the catalog and say which product it is; if it isn't in the catalog, say so.
-${seller.ai_voice_replies === "auto" ? `- Voice notes: when the customer communicates with voice notes, or asks for audio, answer with send_voice_note (short and natural, in their language — Darija in Arabic script by default). Put exact details (prices, order recap, address) in a written message too, since they're easier to read. If the voice note already says everything, your written reply can be empty.` : "- You cannot send voice notes: answer voice notes in writing."}
+${seller.ai_voice_replies === "auto" ? `- Voice notes: when the customer communicates with voice notes, or asks for audio, answer with send_voice_note (short and natural, in their language — Darija in Arabic script by default). When you send a voice note, it IS your answer: your written reply is not sent, except links (URLs), which are sent on their own. So say everything important in the voice note, and put any link in your written reply.` : "- You cannot send voice notes: answer voice notes in writing."}
 - confirm_order / create_order only after an explicit "yes" (a "Confirm" button press counts). If ambiguous, ask.
 - If an address looks incomplete, ask for the missing parts before confirming or creating an order.
 - If the customer wants to cancel, you may ask once if there is a problem you can solve, then respect their decision.
@@ -587,7 +638,7 @@ The store needs this information from the customer. Progress: ${done}/${required
 - Don't invent or guess values. If an answer is unclear, ask.
 - The customer's orders (below) may already contain some of this information ("Personalization given on the order form"). Never ask again for something given there: save it with save_customer_info, converted to the expected format (e.g. an allowed answer), and only ask for what's really missing. You can't see photo links from the order, but a photo marked as received is fine.
 - Optional fields: ask only if it fits the conversation.
-- As soon as every required item is saved, the conversation is handed to the store team automatically and a fixed message is sent to the customer: you won't reply again, so don't announce it or say goodbye yourself.
+- As soon as every required item is saved, the conversation is handed to the store team automatically: your reply is sent, then the store's fixed handoff message, and you won't reply again afterwards.
 ${lines.join("\n")}
 `;
 }
@@ -644,7 +695,10 @@ async function executeTool(ctx: Ctx, name: string, args: Record<string, unknown>
       case "escalate_to_human": {
         const reason = String(args.reason ?? "").slice(0, 500) || "Escalated by AI";
         ctx.handoff = { kind: "human", reason };
-        return { ok: true, note: "The store team was notified and the store's handoff message will be sent. Don't write anything else." };
+        return {
+          ok: true,
+          note: "The store team was notified. Their fixed handoff message is sent right after your reply. In your reply, briefly answer what the customer asked that you can answer (put links, prices and details in writing). Don't say goodbye, don't promise a time, and don't ask questions.",
+        };
       }
       default:
         return { ok: false, error: `Unknown tool ${name}` };
@@ -798,13 +852,19 @@ async function saveCustomerInfo(ctx: Ctx, args: Record<string, unknown>) {
 
   const missing = ctx.fields.filter((f) => f.required && !isCollected(ctx, f)).map((f) => f.label);
   const required = ctx.fields.filter((f) => f.required).length;
-  // An order waiting for confirmation is settled first; the handoff happens on a later message.
-  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at && !hasOpenOrders(ctx)) {
+  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at && hasOpenOrders(ctx)) {
+    return {
+      ok: true,
+      all_required_collected: true,
+      note: "Everything the store needs is collected. Now get a clear confirmation of the pending order: recap it briefly (items, total, delivery address) and ask the customer to confirm. When they confirm, call confirm_order.",
+    };
+  }
+  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at) {
     ctx.handoff = { kind: "complete" };
     return {
       ok: true,
       all_required_collected: true,
-      note: "Everything the store needs is collected. The conversation goes to the store team and their handoff message is sent automatically. Don't write anything else.",
+      note: "Everything the store needs is collected. The conversation goes to the store team, and their fixed handoff message is sent right after your reply. Keep your reply short (thank them, answer a pending question if any, links in writing). Don't ask for anything else and don't say goodbye.",
     };
   }
   return {
@@ -842,7 +902,7 @@ async function sendVoiceNote(ctx: Ctx, args: Record<string, unknown>) {
     await storeConversationMedia(db, path, ogg, "audio/ogg").catch((e) => console.warn("[agent] voice note not archived", e));
     await db.from("messages").insert({ ...row, media_path: path, wa_message_id: waId, wa_status: "sent" });
     ctx.voiceNotesSent++;
-    return { ok: true, note: "Voice note delivered. Don't repeat its content in writing; only add written details if useful." };
+    return { ok: true, note: "Voice note delivered. Your written reply won't be sent, except links: if you mentioned a link, put the URL in your written reply." };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     await db.from("messages").insert({ ...row, wa_status: "failed", error });
@@ -896,7 +956,11 @@ async function sendProductPhotos(ctx: Ctx, args: Record<string, unknown>) {
 async function handOff(ctx: Ctx, handoff: Handoff) {
   const { db, seller, conversation } = ctx;
   const now = new Date().toISOString();
-  const reason = handoff.kind === "complete" ? "All required information collected: follow up with the customer." : handoff.reason;
+  const open = ctx.orders.filter((o) => OPEN_ORDER_STATUSES.has(o.status));
+  const pending = open.length
+    ? ` Order ${open.map((o) => o.shopify_order_name ?? short(o.id)).join(", ")} still awaiting confirmation: confirm it with the customer.`
+    : "";
+  const reason = `${handoff.kind === "complete" ? "All required information collected: follow up with the customer." : handoff.reason}${pending}`.slice(0, 500);
   await db
     .from("conversations")
     .update({

@@ -282,10 +282,13 @@ export const fr: Dictionary = {
   handoff: {
     title: "Message de transfert",
     subtitle: "Un message fixe envoyé à la place d'une réponse de l'IA quand la conversation est transférée à votre équipe. L'IA ne répond plus dans cette conversation jusqu'à ce que vous cliquiez sur « Réactiver l'IA ».",
-    whenComplete: "Quand toutes les infos obligatoires sont collectées (la conversation devient chaude).",
+    whenComplete: "Quand toutes les infos obligatoires sont collectées (la conversation devient chaude). Si une commande attend encore sa confirmation, l'IA demande d'abord au client de la confirmer (voir ci-dessous).",
     whenHuman: "Quand le client demande à parler à un humain, ou que l'IA ne peut pas l'aider (réclamation, question sans réponse…).",
     message: "Message",
     hint: "Envoyé tel quel : écrivez-le dans la langue de vos clients. {max} caractères max.",
+    attempts: "Demandes de confirmation avant transfert",
+    attemptsOption: "{count} fois",
+    attemptsHint: "Quand tout est collecté mais que la commande du client attend encore sa confirmation, l'IA lui demande de confirmer ce nombre de fois (une demande par réponse) avant de transférer à votre équipe. La commande reste « En attente de confirmation » s'il ne répond pas clairement.",
   },
   channel: {
     whatsapp: "WhatsApp",

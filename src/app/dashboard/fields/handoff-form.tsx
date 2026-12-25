@@ -8,7 +8,7 @@ import { saveHandoffMessage, type HandoffState } from "./actions";
 const MAX = 1000;
 
 /** The fixed message customers get when the AI hands the conversation to the team. */
-export function HandoffForm({ message }: { message: string }) {
+export function HandoffForm({ message, attempts }: { message: string; attempts: number }) {
   const { t } = useI18n();
   const [state, action, pending] = useActionState<HandoffState, FormData>(saveHandoffMessage, undefined);
   return (
@@ -25,6 +25,15 @@ export function HandoffForm({ message }: { message: string }) {
         <span className="label">{t.handoff.message}</span>
         <textarea name="handoff_message" rows={3} required maxLength={MAX} dir="auto" defaultValue={message} className="input" />
         <span className="hint">{fmt(t.handoff.hint, { max: MAX })}</span>
+      </label>
+      <label className="block">
+        <span className="label">{t.handoff.attempts}</span>
+        <select name="confirmation_attempts" defaultValue={String(attempts)} className="input w-auto">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <option key={n} value={n}>{fmt(t.handoff.attemptsOption, { count: n })}</option>
+          ))}
+        </select>
+        <span className="hint block">{t.handoff.attemptsHint}</span>
       </label>
       {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
       {state?.ok && !pending && <p className="text-sm text-emerald-700">{t.common.saved}</p>}

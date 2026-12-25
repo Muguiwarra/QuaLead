@@ -109,7 +109,7 @@ export default async function FieldsPage({ searchParams }: PageProps<"/dashboard
         )}
       </div>
 
-      <HandoffForm message={seller.handoff_message} />
+      <HandoffForm message={seller.handoff_message} attempts={seller.confirmation_attempts ?? 3} />
     </div>
   );
 }
