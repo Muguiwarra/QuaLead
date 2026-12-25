@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ChannelBadge } from "@/components/channel-badge";
 import { FilterChip } from "@/components/filter-chip";
 import { Ltr } from "@/components/ltr";
 import { LeadBadge } from "@/components/status-badge";
 import { fmt, fmtDate } from "@/i18n/config";
 import { getI18n } from "@/i18n/server";
 import { getCurrentSeller } from "@/lib/seller";
-import { LEAD_STATUSES, type Lead, type LeadStatus } from "@/lib/types";
+import { LEAD_STATUSES, leadChannel, type Lead, type LeadStatus } from "@/lib/types";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
@@ -74,7 +75,10 @@ export default async function LeadsPage({ searchParams }: PageProps<"/dashboard/
                   </Link>
                 </td>
                 <td dir="auto" className="td max-w-xs text-zinc-600">{l.product_interest || "—"}</td>
-                <td className="td text-xs text-zinc-500">{t.status.source[l.source]}</td>
+                <td className="td text-xs text-zinc-500">
+                  <ChannelBadge channel={leadChannel(l)} />
+                  <span className="mt-1 block">{t.status.source[l.source]}</span>
+                </td>
                 <td className="td"><LeadBadge status={l.status} /></td>
               </tr>
             ))}

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ChannelBadge } from "@/components/channel-badge";
 import { CollectedInfo } from "@/components/collected-info";
 import { ConversationThread } from "@/components/conversation-thread";
 import { Ltr } from "@/components/ltr";
@@ -11,7 +12,7 @@ import { getI18n } from "@/i18n/server";
 import { isUuid } from "@/lib/api-auth";
 import { loadThread } from "@/lib/conversation-data";
 import { getCurrentSeller } from "@/lib/seller";
-import type { Lead } from "@/lib/types";
+import { leadChannel, type Lead } from "@/lib/types";
 import { resendLeadIntro, setLeadStatus } from "../actions";
 
 export default async function LeadPage({ params }: PageProps<"/dashboard/leads/[id]">) {
@@ -33,7 +34,7 @@ export default async function LeadPage({ params }: PageProps<"/dashboard/leads/[
             {lead.customer_name || <Ltr>+{lead.customer_phone}</Ltr>} <LeadBadge status={lead.status} />
           </h1>
           <p className="text-sm text-zinc-500">
-            {t.status.source[lead.source]} · {fmtDate(lead.created_at, locale, "datetime")}
+            <ChannelBadge channel={leadChannel(lead)} /> {t.status.source[lead.source]} · {fmtDate(lead.created_at, locale, "datetime")}
             {lead.external_id && <> · {t.lead.ref} <span className="font-mono">{lead.external_id}</span></>}
           </p>
           {lead.status_reason && <p className="mt-1 text-sm text-orange-700">{lead.status_reason}</p>}

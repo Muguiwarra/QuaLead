@@ -1,6 +1,7 @@
 import "server-only";
 import { GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Part } from "@google/genai";
 import { normalizeValue, shortRef } from "@/lib/collection";
+import { runInBackground } from "@/lib/background";
 import { env } from "@/lib/env";
 import { changeOrderStatus, emitOrderCreated, insertOrder } from "@/lib/order-service";
 import { computeTotal, formatMoney, resolveItems, summarizeItems } from "@/lib/orders";
@@ -724,6 +725,8 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>) {
   }
   ctx.orders.unshift({ ...order, order_items: [] });
   emitOrderCreated(order);
+  // Create it on the seller's Shopify store too (no-op when not connected or disabled).
+  runInBackground(async () => (await import("@/lib/shopify-sync")).pushOrderToShopify(order.id));
   await logSystem(
     ctx,
     `New order ${short(order.id)} created by the AI assistant: ${summarizeItems(parsed.lines)} — ${money(ctx, order.total)}`,

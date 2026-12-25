@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ChannelBadge } from "@/components/channel-badge";
 import { FilterChip } from "@/components/filter-chip";
 import { Ltr } from "@/components/ltr";
 import { StatusBadge } from "@/components/status-badge";
@@ -7,7 +8,7 @@ import { fmtDate, intlLocale } from "@/i18n/config";
 import { getI18n } from "@/i18n/server";
 import { formatMoney } from "@/lib/orders";
 import { getCurrentSeller } from "@/lib/seller";
-import { ORDER_STATUSES, type Order, type OrderItem, type OrderStatus } from "@/lib/types";
+import { ORDER_STATUSES, orderChannel, type Order, type OrderItem, type OrderStatus } from "@/lib/types";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
@@ -87,7 +88,10 @@ export default async function OrdersPage({ searchParams }: PageProps<"/dashboard
                 </td>
                 <td className="td max-w-xs text-zinc-600">{o.order_items.map((i) => `${i.quantity}× ${i.product_name}`).join(", ")}</td>
                 <td className="td whitespace-nowrap">{formatMoney(o.total, o.currency, intlLocale(locale))}</td>
-                <td className="td text-xs text-zinc-500">{o.source === "api" ? t.orders.sourceShop : t.orders.sourceAi}</td>
+                <td className="td text-xs text-zinc-500">
+                  <ChannelBadge channel={orderChannel(o)} />
+                  {o.shopify_order_name && <span className="mt-1 block whitespace-nowrap">Shopify {o.shopify_order_name}</span>}
+                </td>
                 <td className="td"><StatusBadge status={o.status} /></td>
               </tr>
             ))}

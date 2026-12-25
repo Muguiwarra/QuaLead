@@ -151,7 +151,7 @@ export interface Order {
   seller_id: string;
   conversation_id: string;
   lead_id: string | null;
-  source: "api" | "whatsapp_agent";
+  source: "api" | "whatsapp_agent" | "shopify";
   external_id: string | null;
   customer_name: string;
   customer_address: string;
@@ -165,8 +165,35 @@ export interface Order {
   confirmation_sent_at: string | null;
   confirmed_at: string | null;
   cancelled_at: string | null;
+  shopify_order_id: string | null;
+  shopify_order_name: string | null;
+  shopify_sync_error: string | null;
+  shopify_synced_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Where an order or lead came from, as shown to sellers (and tagged on Shopify). */
+export type Channel = "whatsapp" | "form";
+
+export const orderChannel = (o: Pick<Order, "source">): Channel => (o.source === "whatsapp_agent" ? "whatsapp" : "form");
+export const leadChannel = (l: Pick<Lead, "source">): Channel => (l.source === "api" ? "form" : "whatsapp");
+
+export interface ShopifyConnection {
+  seller_id: string;
+  shop_domain: string;
+  shop_name: string | null;
+  shop_currency: string | null;
+  access_token_enc: string;
+  access_token_expires_at: string | null;
+  refresh_token_enc: string | null;
+  refresh_token_expires_at: string | null;
+  scopes: string | null;
+  import_orders: boolean;
+  export_orders: boolean;
+  last_error: string | null;
+  last_error_at: string | null;
+  connected_at: string;
 }
 
 export type MediaType = "audio" | "image" | "video" | "document" | "sticker";

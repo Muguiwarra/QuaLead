@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ChannelBadge } from "@/components/channel-badge";
 import { ConversationThread } from "@/components/conversation-thread";
 import { Ltr } from "@/components/ltr";
 import { StatusBadge } from "@/components/status-badge";
@@ -11,8 +12,9 @@ import { isUuid } from "@/lib/api-auth";
 import { loadThread } from "@/lib/conversation-data";
 import { formatMoney } from "@/lib/orders";
 import { getCurrentSeller } from "@/lib/seller";
-import type { Order, OrderItem } from "@/lib/types";
-import { resendConfirmation, setStatus } from "./actions";
+import { loadConnection } from "@/lib/shopify";
+import { orderChannel, type Order, type OrderItem } from "@/lib/types";
+import { resendConfirmation, setStatus, syncShopify } from "./actions";
 
 export default async function OrderPage({ params }: PageProps<"/dashboard/orders/[id]">) {
   const { id } = await params;
@@ -24,7 +26,7 @@ export default async function OrderPage({ params }: PageProps<"/dashboard/orders
     supabase.from("order_items").select("*").eq("order_id", id).order("created_at").returns<OrderItem[]>(),
   ]);
   if (!order) notFound();
-  const { conversation, messages } = await loadThread(supabase, order.conversation_id);
+  const [{ conversation, messages }, shopify] = await Promise.all([loadThread(supabase, order.conversation_id), loadConnection(order.seller_id)]);
   const money = (n: number | null) => formatMoney(n, order.currency, intlLocale(locale));
 
   return (
@@ -37,11 +39,29 @@ export default async function OrderPage({ params }: PageProps<"/dashboard/orders
             {fmt(t.order.title, { ref: order.id.slice(0, 8).toUpperCase() })} <StatusBadge status={order.status} />
           </h1>
           <p className="text-sm text-zinc-500">
-            {order.source === "api" ? t.order.fromShop : t.order.fromAi} · {fmtDate(order.created_at, locale, "datetime")}
+            <ChannelBadge channel={orderChannel(order)} />{" "}
+            {order.source === "shopify" ? t.order.fromShopify : order.source === "api" ? t.order.fromShop : t.order.fromAi} · {fmtDate(order.created_at, locale, "datetime")}
             {order.external_id && <> · {t.order.shopRef} <span className="font-mono">{order.external_id}</span></>}
             {order.lead_id && <> · <Link href={`/dashboard/leads/${order.lead_id}`} className="link">{t.order.viewLead}</Link></>}
           </p>
           {order.status_reason && <p className="mt-1 text-sm text-orange-700">{order.status_reason}</p>}
+          {shopify && (order.shopify_order_id || order.source === "whatsapp_agent") && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              {order.shopify_order_id ? (
+                <a href={`https://${shopify.shop_domain}/admin/orders/${order.shopify_order_id}`} target="_blank" className="link">
+                  {fmt(t.order.openInShopify, { name: order.shopify_order_name ?? `#${order.shopify_order_id}` })}
+                </a>
+              ) : (
+                <span className="text-zinc-500">{t.order.notOnShopify}</span>
+              )}
+              <form action={syncShopify.bind(null, order.id)}>
+                <SubmitButton className="btn px-2 py-0.5 text-xs" pendingText="…">
+                  {order.shopify_order_id ? t.order.syncShopify : t.order.createOnShopify}
+                </SubmitButton>
+              </form>
+              {order.shopify_sync_error && <span className="w-full text-xs text-red-600">{fmt(t.order.shopifyError, { error: order.shopify_sync_error })}</span>}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <form action={resendConfirmation.bind(null, order.id)}>

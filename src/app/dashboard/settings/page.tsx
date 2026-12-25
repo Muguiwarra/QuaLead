@@ -7,13 +7,16 @@ import { getCurrentSeller } from "@/lib/seller";
 import type { WebhookDelivery } from "@/lib/types";
 import { redeliver, regenerateWebhookSecret } from "./actions";
 import { ApiKeyCard, SettingsForm, StatusWebhookForm, WhatsAppForm, type SafeSeller } from "./settings-form";
+import { ShopifyCard } from "./shopify-card";
 
 export async function generateMetadata() {
   const { t } = await getI18n();
   return { title: t.settings.title };
 }
 
-export default async function SettingsPage() {
+export default async function SettingsPage({ searchParams }: PageProps<"/dashboard/settings">) {
+  const sp = await searchParams;
+  const param = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : undefined);
   const [{ supabase, seller }, { t, locale }] = await Promise.all([getCurrentSeller(), getI18n()]);
   const h = await headers();
   const base = env.appUrl() ?? `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
@@ -39,6 +42,7 @@ export default async function SettingsPage() {
 
       <WhatsAppForm seller={safe} webhookUrl={`${base}/api/whatsapp/webhook/${seller.id}`} />
       <SettingsForm seller={safe} />
+      <ShopifyCard sellerId={seller.id} notice={param("shopify")} error={param("shopify_error")} detail={param("detail")} />
       <ApiKeyCard prefix={seller.api_key_prefix} createdAt={seller.api_key_created_at} />
 
       <section className="card space-y-4 p-5">

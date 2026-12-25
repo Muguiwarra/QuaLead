@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { changeOrderStatus } from "@/lib/order-service";
 import { sendOrderConfirmation } from "@/lib/outreach";
+import { pushOrderToShopify, syncShopifyStatus } from "@/lib/shopify-sync";
 import { getCurrentSeller } from "@/lib/seller";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Order, OrderStatus } from "@/lib/types";
@@ -33,5 +34,13 @@ export async function setStatus(orderId: string, status: OrderStatus) {
     sender: "system",
     body: `Order ${order.id.slice(0, 8).toUpperCase()} set to "${status}" by the store.`,
   });
+  revalidatePath(`/dashboard/orders/${orderId}`);
+}
+
+/** Linked order: re-apply the status tag. WhatsApp order not on Shopify yet: create it. */
+export async function syncShopify(orderId: string) {
+  const { order } = await ownOrder(orderId);
+  if (order.shopify_order_id) await syncShopifyStatus(order.id);
+  else await pushOrderToShopify(order.id, { force: true });
   revalidatePath(`/dashboard/orders/${orderId}`);
 }

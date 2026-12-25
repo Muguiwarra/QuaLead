@@ -34,6 +34,10 @@ export const env = {
   geminiFastModel: () => process.env.GEMINI_FAST_MODEL || "gemini-3.5-flash-lite",
   /** Text-to-speech model for AI voice notes. */
   geminiTtsModel: () => process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts",
+  /** Qualead's Shopify app (Dev Dashboard). Without these, the Shopify integration is hidden. */
+  shopifyClientId: () => process.env.SHOPIFY_CLIENT_ID || null,
+  shopifyClientSecret: () => required("SHOPIFY_CLIENT_SECRET", process.env.SHOPIFY_CLIENT_SECRET),
+  shopifyApiVersion: () => process.env.SHOPIFY_API_VERSION || "2026-10",
   /** Shared secret for /api/cron/* (also stored in Supabase Vault as qualead_cron_secret). */
   cronSecret: () => required("CRON_SECRET", process.env.CRON_SECRET),
 };

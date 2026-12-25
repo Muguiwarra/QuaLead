@@ -54,6 +54,10 @@ export async function insertOrder(
     source: Order["source"];
     status: OrderStatus;
     lines: ResolvedLine[];
+    /** Defaults to the sum of the lines (imports pass the shop's total, with shipping and discounts). */
+    total?: number;
+    currency?: string;
+    extra?: Partial<Order>;
   },
 ): Promise<Order> {
   const now = new Date().toISOString();
@@ -70,10 +74,11 @@ export async function insertOrder(
       customer_phone: input.customerPhone,
       customer_phone_raw: input.customerPhoneRaw,
       note: input.note ?? null,
-      currency: seller.currency,
-      total: computeTotal(input.lines),
+      currency: input.currency || seller.currency,
+      total: input.total ?? computeTotal(input.lines),
       status: input.status,
       confirmed_at: input.status === "confirmed" ? now : null,
+      ...input.extra,
     })
     .select("*")
     .single<Order>();
@@ -116,6 +121,8 @@ export async function changeOrderStatus(
     runInBackground(() =>
       deliverOrderEvent(order.seller_id, "order.status_changed", order.id, { previous_status: previous }),
     );
+    // Mirror the status as a tag on the linked Shopify order (no-op when not linked).
+    runInBackground(async () => (await import("@/lib/shopify-sync")).syncShopifyStatus(order.id));
   }
 }
 
