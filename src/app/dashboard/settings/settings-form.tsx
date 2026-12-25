@@ -120,6 +120,8 @@ export function WhatsAppForm({ seller, webhookUrl }: { seller: SafeSeller; webho
               ? s.checkSubscribed
               : fmt(s.checkNotSubscribed, { error: result.check.subscribeError ?? t.common.unknown })}
           </p>
+          {result.check.wabaFixed && <p>✅ {fmt(s.wabaFixed, { id: result.check.wabaFixed })}</p>}
+          {result.check.templatesError && <p className="text-red-700">⚠️ {fmt(s.templatesError, { error: result.check.templatesError })}</p>}
           {result.check.requested.map((name) => {
             const found = result.check!.templates.filter((tpl) => tpl.name === name);
             return (

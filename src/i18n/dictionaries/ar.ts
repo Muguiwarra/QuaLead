@@ -608,6 +608,8 @@ export const ar: Dictionary = {
     recentDeliveries: "عمليات الإرسال الأخيرة",
     attempts: "({count} محاولات)",
     templatesMoved: "أصبح إعداد قوالب واتساب (اختيارها ومتغيراتها ووسائطها) في صفحة مستقلة:",
+    wabaFixed: "كان معرّف حساب واتساب للأعمال خاطئًا (لم يكن حساب رقمك): تم تصحيحه إلى {id}.",
+    templatesError: "تعذّرت قراءة القوالب: {error}",
   },
 
   errors: {

@@ -14,6 +14,7 @@ import {
   type WaTemplate,
 } from "@/lib/templates";
 import type { Conversation, ConversationAttribute, Lead, Order, OrderItem, Seller } from "@/lib/types";
+import { ensureWaba } from "@/lib/waba";
 import { listTemplates, sellerCreds, sendTemplateMessage } from "@/lib/whatsapp";
 
 type Db = ReturnType<typeof createAdminClient>;
@@ -30,6 +31,7 @@ export function mediaParam(m: TemplateMedia | null | undefined): HeaderMediaPara
 
 /** Replaces the local copy of the seller's templates with what Meta has now. */
 export async function syncTemplates(db: Db, seller: Seller): Promise<WaTemplate[]> {
+  await ensureWaba(db, seller);
   const remote = await listTemplates(sellerCreds(seller));
   const now = new Date().toISOString();
   const rows = remote.map((t) => ({

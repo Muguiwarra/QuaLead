@@ -609,6 +609,8 @@ export const en = {
     recentDeliveries: "Recent deliveries",
     attempts: "({count} attempts)",
     templatesMoved: "WhatsApp templates (which ones, their variables and media) are now set up on their own page:",
+    wabaFixed: "Your WhatsApp Business Account ID was wrong (it wasn't the account of your number): it was corrected to {id}.",
+    templatesError: "Templates can't be read: {error}",
   },
 
   errors: {

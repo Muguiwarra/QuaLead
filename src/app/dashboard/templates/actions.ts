@@ -21,6 +21,7 @@ import {
   type VarSource,
   type WaTemplate,
 } from "@/lib/templates";
+import { ensureWaba } from "@/lib/waba";
 import { createTemplate, sellerCreds, uploadTemplateSample } from "@/lib/whatsapp";
 
 const PATH = "/dashboard/templates";
@@ -184,6 +185,11 @@ export async function createTemplateAction(_prev: ActionState, formData: FormDat
 
   const components: Record<string, unknown>[] = [];
   const db = createAdminClient();
+  try {
+    await ensureWaba(db, seller);
+  } catch (err) {
+    return { error: msg(err) };
+  }
 
   // Header
   const headerType = get("header_type");

@@ -75,6 +75,55 @@ export function sendTemplateMessage(
   });
 }
 
+/** True when `id` is a WhatsApp Business Account (only those have templates). */
+export async function isWabaId(creds: WaCreds, id: string): Promise<boolean> {
+  try {
+    await graph(creds, "GET", `${encodeURIComponent(id)}?fields=id,message_template_namespace`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finds the WhatsApp Business Account that owns the seller's phone number: from the accounts the token was
+ * granted (debug_token scopes), and from the configured id in case it's the Business portfolio ID.
+ */
+export async function findWabaForPhone(creds: WaCreds): Promise<string | null> {
+  const candidates = new Set<string>();
+  try {
+    const d = await graph<{ data?: { granular_scopes?: { scope: string; target_ids?: string[] }[] } }>(
+      creds,
+      "GET",
+      `debug_token?input_token=${encodeURIComponent(creds.accessToken)}`,
+    );
+    for (const g of d.data?.granular_scopes ?? []) {
+      if (g.scope.startsWith("whatsapp_business")) for (const id of g.target_ids ?? []) candidates.add(id);
+    }
+  } catch {
+    // not fatal: try the business portfolio below
+  }
+  if (creds.businessAccountId) {
+    for (const edge of ["owned_whatsapp_business_accounts", "client_whatsapp_business_accounts"]) {
+      try {
+        const r = await graph<{ data?: { id: string }[] }>(creds, "GET", `${creds.businessAccountId}/${edge}?fields=id&limit=100`);
+        for (const w of r.data ?? []) candidates.add(w.id);
+      } catch {
+        // the configured id isn't a business portfolio
+      }
+    }
+  }
+  for (const waba of candidates) {
+    try {
+      const r = await graph<{ data?: { id: string }[] }>(creds, "GET", `${waba}/phone_numbers?fields=id&limit=100`);
+      if (r.data?.some((p) => p.id === creds.phoneNumberId)) return waba;
+    } catch {
+      // no access to this account
+    }
+  }
+  return null;
+}
+
 function requireWaba(creds: WaCreds): string {
   if (!creds.businessAccountId) throw new WhatsAppError("Add your WhatsApp Business Account ID in Settings → WhatsApp.");
   return creds.businessAccountId;
@@ -229,6 +278,10 @@ export interface ConnectionCheck {
   subscribeError?: string;
   /** Template names that were checked, and what was found for them. */
   requested: string[];
+  /** Why templates couldn't be read (wrong account ID, missing permission…). */
+  templatesError?: string;
+  /** Set when the WhatsApp Business Account ID was wrong and replaced with this one. */
+  wabaFixed?: string;
   templates: { name: string; status: string; language: string; bodyParams: number }[];
 }
 
@@ -246,6 +299,7 @@ export async function checkConnection(
   let subscribed = false;
   let subscribeError: string | undefined;
   const templates: ConnectionCheck["templates"] = [];
+  let templatesError: string | undefined;
 
   if (creds.businessAccountId) {
     try {
@@ -271,8 +325,10 @@ export async function checkConnection(
             bodyParams: new Set(body.match(/\{\{\s*\w+\s*\}\}/g) ?? []).size,
           });
         }
-      } catch {
-        // listing templates needs whatsapp_business_management; not fatal
+      } catch (e) {
+        // Needs a real WhatsApp Business Account ID and the whatsapp_business_management permission.
+        templatesError = e instanceof Error ? e.message : String(e);
+        break;
       }
     }
   }
@@ -284,6 +340,7 @@ export async function checkConnection(
     subscribed,
     subscribeError,
     requested: [...new Set(templateNames)],
+    templatesError,
     templates,
   };
 }

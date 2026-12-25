@@ -13,6 +13,7 @@ import { assertPublicHttpsUrl } from "@/lib/url-safety";
 import { synthesizeSpeech } from "@/lib/tts";
 import type { Seller } from "@/lib/types";
 import { TTS_VOICES } from "@/lib/voices";
+import { ensureWaba } from "@/lib/waba";
 import { checkConnection, sellerCreds, type ConnectionCheck } from "@/lib/whatsapp";
 
 const PATH = "/dashboard/settings";
@@ -79,6 +80,15 @@ export async function testWhatsApp(): Promise<WhatsAppState> {
   // Reload: getCurrentSeller is cached per request and may predate saveWhatsApp's update.
   const { data: seller } = await db().from("sellers").select("*").eq("id", before.id).single<Seller>();
   if (!seller) return { error: t.errors.storeNotFound };
+  // Fix a wrong WhatsApp Business Account ID (templates live there) before checking.
+  let wabaFixed: string | undefined;
+  let wabaError: string | undefined;
+  try {
+    const res = await ensureWaba(db(), seller);
+    if (res.fixedFrom !== null) wabaFixed = res.wabaId;
+  } catch (e) {
+    wabaError = msg(e);
+  }
   try {
     // Report on the templates the automatic messages use (Templates page).
     const { data: bindings } = await db().from("template_bindings").select("template_name").eq("seller_id", seller.id);
@@ -92,7 +102,7 @@ export async function testWhatsApp(): Promise<WhatsAppState> {
       })
       .eq("id", seller.id);
     revalidatePath("/dashboard", "layout");
-    return { check };
+    return { check: { ...check, wabaFixed, templatesError: wabaError ?? check.templatesError } };
   } catch (e) {
     await db().from("sellers").update({ wa_connected_at: null }).eq("id", seller.id);
     revalidatePath("/dashboard", "layout");

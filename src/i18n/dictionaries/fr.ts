@@ -622,6 +622,8 @@ export const fr: Dictionary = {
     recentDeliveries: "Envois récents",
     attempts: "({count} tentatives)",
     templatesMoved: "Les modèles WhatsApp (lesquels, leurs variables et médias) se configurent désormais sur leur propre page :",
+    wabaFixed: "Votre ID de compte WhatsApp Business était incorrect (ce n'était pas le compte de votre numéro) : il a été corrigé en {id}.",
+    templatesError: "Impossible de lire les modèles : {error}",
   },
 
   errors: {
