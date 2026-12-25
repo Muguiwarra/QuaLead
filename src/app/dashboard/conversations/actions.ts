@@ -1,9 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { runInBackground } from "@/lib/background";
 import { normalizeValue } from "@/lib/collection";
 import { getCurrentSeller } from "@/lib/seller";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { loadFieldContext, mediaParam, sendTemplate } from "@/lib/template-service";
+import { templateSlots, type HeaderMediaParam, type TemplateMedia, type WaTemplate } from "@/lib/templates";
 import type { CollectionField, Conversation } from "@/lib/types";
 import { sellerCreds, sendTextMessage } from "@/lib/whatsapp";
 
@@ -71,9 +74,12 @@ export async function setAttribute(conversationId: string, fieldId: string, reva
     return;
   }
   await db.from("conversation_attributes").upsert(
-    { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value: parsed.value, message_id: null, source: "seller" },
+    { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value: parsed.value, message_id: null, image_url: null, source: "seller" },
     { onConflict: "conversation_id,field_id" },
   );
+  if (field.shopify_key && !field.shopify_key.startsWith("$")) {
+    runInBackground(async () => (await import("@/lib/shopify-sync")).syncCollectedInfoToShopify(conversation.id));
+  }
   revalidatePath(revalidate);
 }
 
@@ -82,4 +88,57 @@ export async function clearAttribute(conversationId: string, fieldId: string, re
   const field = await ownField(seller.id, fieldId);
   await createAdminClient().from("conversation_attributes").delete().eq("conversation_id", conversation.id).eq("field_id", field.id);
   revalidatePath(revalidate);
+}
+
+export type SendTemplateState = { error?: string; ok?: boolean } | undefined;
+
+/** Sends any approved template to the customer (works outside WhatsApp's 24h window). */
+export async function sendTemplateToConversation(
+  conversationId: string,
+  revalidate: string,
+  _prev: SendTemplateState,
+  formData: FormData,
+): Promise<SendTemplateState> {
+  const { seller, conversation } = await ownConversation(conversationId);
+  if (seller.suspended) return { error: "Store suspended" };
+  const db = createAdminClient();
+  const { data: template } = await db
+    .from("whatsapp_templates")
+    .select("*")
+    .eq("id", String(formData.get("template_id") ?? ""))
+    .eq("seller_id", seller.id)
+    .maybeSingle<WaTemplate>();
+  if (!template) return { error: "Choose a template" };
+
+  const values: Record<string, string> = {};
+  for (const slot of templateSlots(template)) values[slot.key] = String(formData.get(`val:${slot.key}`) ?? "").trim();
+
+  let media: HeaderMediaParam | null = null;
+  const mediaId = String(formData.get("media_id") ?? "");
+  if (mediaId.startsWith("field:")) {
+    // The customer's own photo (collected info) as the header image.
+    const link = (await loadFieldContext(db, conversation.id)).photos[mediaId.slice(6)];
+    if (!link) return { error: "This photo isn't available anymore" };
+    media = { type: "image", link };
+  } else if (mediaId) {
+    const { data } = await db.from("template_media").select("*").eq("id", mediaId).eq("seller_id", seller.id).maybeSingle<TemplateMedia>();
+    media = mediaParam(data);
+  }
+
+  const res = await sendTemplate(seller, { to: conversation.customer_phone, template, values, media });
+  const row = {
+    conversation_id: conversation.id,
+    seller_id: seller.id,
+    direction: "outbound",
+    sender: "seller",
+    body: `${res.text}\n— template "${template.name}"`,
+  };
+  if (!res.ok) {
+    // Nothing reached the customer: keep the form open with the error instead of logging a failed message.
+    return { error: res.error };
+  }
+  await db.from("messages").insert({ ...row, media_url: res.mediaUrl, wa_message_id: res.waId, wa_status: "sent" });
+  await db.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", conversation.id);
+  revalidatePath(revalidate);
+  return { ok: true };
 }

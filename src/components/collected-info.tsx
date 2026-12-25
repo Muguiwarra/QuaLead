@@ -99,17 +99,17 @@ function FieldRow({
         </span>
         {attr && (
           <span className="text-[10px] text-zinc-400" title={fmtDate(attr.updated_at, locale, "datetime")}>
-            {attr.source === "ai" ? t.collected.byAi : t.collected.bySeller}
+            {attr.source === "ai" ? t.collected.byAi : attr.source === "shopify" ? t.collected.fromShopify : t.collected.bySeller}
           </span>
         )}
       </div>
 
       {attr ? (
         field.type === "image" ? (
-          attr.message_id && (
-            <a href={`/api/media/${attr.message_id}`} target="_blank" className="mt-1 block w-fit">
+          (attr.image_url || attr.message_id) && (
+            <a href={attr.image_url ?? `/api/media/${attr.message_id}`} target="_blank" className="mt-1 block w-fit">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/api/media/${attr.message_id}`} alt={field.label} className="max-h-40 rounded-md border border-zinc-200 object-cover" />
+              <img src={attr.image_url ?? `/api/media/${attr.message_id}`} alt={field.label} className="max-h-40 rounded-md border border-zinc-200 object-cover" />
               {attr.value && <span dir="auto" className="mt-1 block text-xs text-zinc-500 italic">{attr.value}</span>}
             </a>
           )

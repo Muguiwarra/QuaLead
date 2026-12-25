@@ -22,13 +22,6 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // ---------- Store & AI + templates ----------
 export type SettingsState = { error?: string; ok?: boolean } | undefined;
 
-const templateName = z
-  .string()
-  .trim()
-  .min(1, "templateName")
-  .regex(/^[a-z0-9_]+$/, "templateName");
-const templateLang = z.string().trim().min(2, "templateLang").max(10);
-
 const settingsSchema = z.object({
   store_name: z.string().trim().min(1, "storeNameRequired").max(200),
   store_description: z.string().trim().max(20_000),
@@ -38,10 +31,6 @@ const settingsSchema = z.object({
   ai_handle_inbound: z.preprocess((v) => v === "on", z.boolean()),
   ai_voice_replies: z.enum(["off", "auto"]),
   ai_voice_name: z.string().refine((v) => v in TTS_VOICES, "invalid"),
-  wa_order_template_name: templateName,
-  wa_order_template_language: templateLang,
-  wa_lead_template_name: templateName,
-  wa_lead_template_language: templateLang,
 });
 
 export async function saveSettings(_prev: SettingsState, formData: FormData): Promise<SettingsState> {
@@ -91,7 +80,9 @@ export async function testWhatsApp(): Promise<WhatsAppState> {
   const { data: seller } = await db().from("sellers").select("*").eq("id", before.id).single<Seller>();
   if (!seller) return { error: t.errors.storeNotFound };
   try {
-    const check = await checkConnection(sellerCreds(seller), [seller.wa_order_template_name, seller.wa_lead_template_name]);
+    // Report on the templates the automatic messages use (Templates page).
+    const { data: bindings } = await db().from("template_bindings").select("template_name").eq("seller_id", seller.id);
+    const check = await checkConnection(sellerCreds(seller), (bindings ?? []).map((b) => b.template_name as string));
     await db()
       .from("sellers")
       .update({

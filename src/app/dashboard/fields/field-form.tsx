@@ -7,7 +7,7 @@ import { FIELD_TYPES, type CollectionField, type FieldType } from "@/lib/types";
 import { saveField, type FieldFormState } from "./actions";
 
 /** Create (no `field`) or edit an info field. */
-export function FieldForm({ field }: { field?: CollectionField }) {
+export function FieldForm({ field, propertyNames = [] }: { field?: CollectionField; propertyNames?: string[] }) {
   const { t } = useI18n();
   const [type, setType] = useState<FieldType>(field?.type ?? "text");
   const [state, action, pending] = useActionState<FieldFormState, FormData>(saveField.bind(null, field?.id ?? null), undefined);
@@ -44,6 +44,17 @@ export function FieldForm({ field }: { field?: CollectionField }) {
         <span className="label">{t.fields.description} <span className="font-normal text-zinc-400">({t.common.optional})</span></span>
         <textarea name="description" rows={2} maxLength={1000} dir="auto" defaultValue={field?.description} className="input" placeholder={t.fields.descriptionPlaceholder} />
         <span className="hint">{t.fields.descriptionHint}</span>
+      </label>
+
+      <label className="block">
+        <span className="label">{t.fields.shopifyKey} <span className="font-normal text-zinc-400">({t.common.optional})</span></span>
+        <input name="shopify_key" maxLength={100} dir="auto" list="shopify-keys" defaultValue={field?.shopify_key ?? ""} className="input" placeholder={t.fields.shopifyKeyPlaceholder} />
+        <datalist id="shopify-keys">
+          {["$customer_name", "$phone", "$city", "$address", "$items", ...propertyNames].map((k) => (
+            <option key={k} value={k} />
+          ))}
+        </datalist>
+        <span className="hint">{t.fields.shopifyKeyHint}</span>
       </label>
 
       <div className="flex flex-wrap gap-6">

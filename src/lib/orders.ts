@@ -10,6 +10,7 @@ export interface ResolvedLine {
   product_name: string;
   quantity: number;
   unit_price: number | null;
+  properties?: { name: string; value: string }[];
 }
 
 const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();

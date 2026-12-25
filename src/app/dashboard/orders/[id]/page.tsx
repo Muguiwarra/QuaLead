@@ -93,12 +93,15 @@ export default async function OrderPage({ params }: PageProps<"/dashboard/orders
             <h2 className="mb-3 font-medium">{t.order.items}</h2>
             <ul className="divide-y divide-zinc-100 text-sm">
               {items?.map((i) => (
-                <li key={i.id} className="flex justify-between gap-4 py-2">
-                  <span>
-                    {i.quantity} × {i.product_name}
-                    {!i.product_id && <span className="ms-1 text-xs text-orange-600">{t.order.notInCatalog}</span>}
-                  </span>
-                  <span className="text-zinc-600">{i.unit_price != null ? money(Number(i.unit_price) * i.quantity) : "—"}</span>
+                <li key={i.id} className="py-2">
+                  <div className="flex justify-between gap-4">
+                    <span>
+                      {i.quantity} × {i.product_name}
+                      {!i.product_id && <span className="ms-1 text-xs text-orange-600">{t.order.notInCatalog}</span>}
+                    </span>
+                    <span className="text-zinc-600">{i.unit_price != null ? money(Number(i.unit_price) * i.quantity) : "—"}</span>
+                  </div>
+                  {(i.properties ?? []).length > 0 && <Properties props={i.properties} />}
                 </li>
               ))}
             </ul>
@@ -107,10 +110,43 @@ export default async function OrderPage({ params }: PageProps<"/dashboard/orders
               <span>{money(order.total)}</span>
             </div>
           </section>
+          {(order.attributes ?? []).length > 0 && (
+            <section className="card p-5">
+              <h2 className="mb-2 font-medium">{t.order.orderDetails}</h2>
+              <Properties props={order.attributes} />
+            </section>
+          )}
         </div>
         {conversation && <ConversationThread conversation={conversation} messages={messages} path={`/dashboard/orders/${id}`} />}
       </div>
     </div>
+  );
+}
+
+const IMAGE_URL = /^https?:\/\/\S+\.(jpe?g|png|webp|gif)(\?\S*)?$/i;
+
+/** Personalization (Shopify line item properties) or order attributes; photo links show as thumbnails. */
+function Properties({ props }: { props: { name: string; value: string }[] }) {
+  return (
+    <dl className="mt-1 grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-0.5 text-xs">
+      {props.map((p, idx) => (
+        <div key={`${p.name}-${idx}`} className="contents">
+          <dt dir="auto" className="text-zinc-500">{p.name}</dt>
+          <dd dir="auto" className="min-w-0 break-words">
+            {IMAGE_URL.test(p.value) ? (
+              <a href={p.value} target="_blank" className="inline-block">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={p.value} alt={p.name} className="h-16 rounded border border-zinc-200 object-cover" />
+              </a>
+            ) : /^https?:\/\//.test(p.value) ? (
+              <a href={p.value} target="_blank" className="link break-all">{p.value.length > 60 ? `${p.value.slice(0, 57)}…` : p.value}</a>
+            ) : (
+              p.value
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

@@ -1,0 +1,5 @@
+{
+  "name": "qualead-shopify-app",
+  "private": true,
+  "description": "Configuration-only Shopify app for Qualead (no extensions). Deploy: npx @shopify/cli app deploy --path shopify"
+}

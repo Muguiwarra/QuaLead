@@ -1,0 +1,26 @@
+# Qualead's Shopify app (Dev Dashboard → Velyri Maroc → Qualead).
+# Deploy changes with:  npx @shopify/cli app deploy --path shopify
+# A deploy replaces the whole app configuration: keep this file in sync with the dashboard.
+
+client_id = "437058b8eace4743cf44b06f3681e22e"
+name = "Qualead"
+application_url = "https://inbox.velyri.ma/dashboard/settings"
+embedded = false
+
+[access_scopes]
+# Qualead runs its own OAuth (src/lib/shopify.ts) and sends these scopes in the authorize URL,
+# so the legacy install flow is required; keep this list equal to SHOPIFY_SCOPES.
+scopes = "read_orders,write_orders,read_products"
+use_legacy_install_flow = true
+
+[auth]
+redirect_urls = ["https://inbox.velyri.ma/api/shopify/callback"]
+
+[webhooks]
+api_version = "2026-10"
+
+  # Mandatory privacy webhooks (handled in src/app/api/shopify/webhook/route.ts).
+  # orders/create and app/uninstalled are registered per shop at connection time.
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+  uri = "https://inbox.velyri.ma/api/shopify/webhook"

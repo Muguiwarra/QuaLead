@@ -1,11 +1,16 @@
 import { resolveAttention, sendManualReply, toggleAi } from "@/app/dashboard/conversations/actions";
 import { Ltr } from "@/components/ltr";
+import { SendTemplateForm } from "@/components/send-template-form";
 import { SubmitButton } from "@/components/submit-button";
 import { fmt, fmtDate, type Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/dictionaries/en";
 import { getI18n } from "@/i18n/server";
 import { isReplyWindowOpen } from "@/lib/orders";
-import type { Conversation, Message } from "@/lib/types";
+import { getCurrentSeller } from "@/lib/seller";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { contextValues, loadFieldContext, templateMediaUrl } from "@/lib/template-service";
+import type { TemplateMedia, WaTemplate } from "@/lib/templates";
+import type { Conversation, Lead, Message, Order, OrderItem } from "@/lib/types";
 
 /** WhatsApp thread with AI take-over and manual reply. `path` is the page to refresh after actions. */
 export async function ConversationThread({
@@ -17,8 +22,23 @@ export async function ConversationThread({
   messages: Message[];
   path: string;
 }) {
-  const { t, locale } = await getI18n();
+  const [{ t, locale }, { supabase, seller }] = await Promise.all([getI18n(), getCurrentSeller()]);
   const windowOpen = isReplyWindowOpen(conversation.last_customer_message_at);
+
+  // Data for "Send a template": approved templates, header media, and this customer's details.
+  const [{ data: templates }, { data: mediaRows }, { data: orders }, { data: leads }, { data: fieldRows }, fieldCtx] = await Promise.all([
+    supabase.from("whatsapp_templates").select("*").eq("seller_id", seller.id).eq("status", "APPROVED").order("name").returns<WaTemplate[]>(),
+    supabase.from("template_media").select("*").eq("seller_id", seller.id).order("created_at", { ascending: false }).returns<TemplateMedia[]>(),
+    supabase.from("orders").select("*, order_items(*)").eq("conversation_id", conversation.id).order("created_at", { ascending: false }).limit(1).returns<(Order & { order_items: OrderItem[] })[]>(),
+    supabase.from("leads").select("*").eq("conversation_id", conversation.id).order("created_at", { ascending: false }).limit(1).returns<Lead[]>(),
+    supabase.from("collection_fields").select("id, label").eq("seller_id", seller.id).eq("active", true).order("position").returns<{ id: string; label: string }[]>(),
+    // The conversation belongs to this seller (read above with their session); signing photo links needs the service role.
+    loadFieldContext(createAdminClient(), conversation.id),
+  ]);
+  const fields = (fieldRows ?? []).map((f) => ({ id: f.id, label: f.label, value: fieldCtx.values[f.id], photoUrl: fieldCtx.photos[f.id] }));
+  const order = orders?.[0] ?? null;
+  const context = contextValues({ seller, conversation, order, items: order?.order_items ?? [], lead: leads?.[0] ?? null });
+  const media = (mediaRows ?? []).map((m) => ({ id: m.id, media_type: m.media_type, filename: m.filename, url: templateMediaUrl(m.storage_path) }));
 
   return (
     <section className="card flex flex-col">
@@ -66,6 +86,16 @@ export async function ConversationThread({
         />
         <SubmitButton disabled={!windowOpen} pendingText={t.common.sending}>{t.common.send}</SubmitButton>
       </form>
+
+      <details open={!windowOpen} className="border-t border-zinc-200 px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium text-zinc-700">
+          {t.templates.sendTitle}
+          {!windowOpen && <span className="ms-2 text-xs font-normal text-zinc-500">{t.templates.sendWindowHint}</span>}
+        </summary>
+        <div className="pt-3">
+          <SendTemplateForm conversationId={conversation.id} path={path} templates={templates ?? []} media={media} context={context} fields={fields} />
+        </div>
+      </details>
     </section>
   );
 }

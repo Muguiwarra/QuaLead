@@ -269,7 +269,7 @@ export async function handleCustomerMessage(conversationId: string, inboundMessa
 
   // Everything required was already collected (e.g. by the seller, or a field was removed):
   // hand off without asking the model. Once sent, a seller who resumes the AI gets normal replies.
-  if (conversation.is_hot && !conversation.hot_handoff_at) {
+  if (conversation.is_hot && !conversation.hot_handoff_at && !hasOpenOrders(ctx)) {
     await handOff(ctx, { kind: "complete" });
     return;
   }
@@ -422,6 +422,29 @@ async function toContents(ctx: Ctx, history: Message[]): Promise<Content[]> {
   return contents;
 }
 
+const short120 = (v: string) => (v.length > 120 ? `${v.slice(0, 117)}…` : v);
+
+/** What the customer filled in on the order form (line item properties, order attributes). */
+function personalizationText(o: OrderWithItems): string {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const i of o.order_items) {
+    const props = (i.properties ?? []).map((p) => `${p.name}: ${short120(p.value)}`);
+    if (!props.length) continue;
+    // Shops often repeat the same personalization on every item: show each distinct set once.
+    const text = props.join(" | ");
+    if (seen.has(text)) continue;
+    seen.add(text);
+    lines.push(`  - ${i.product_name}: ${text}`);
+  }
+  const attrs = (o.attributes ?? []).filter((a) => a.value.length <= 200).map((a) => `${a.name}: ${a.value}`);
+  return `${lines.length ? `\n- Personalization given on the order form:\n${lines.join("\n")}` : ""}${attrs.length ? `\n- Order details: ${attrs.join(" | ")}` : ""}`;
+}
+
+function hasOpenOrders(ctx: Ctx) {
+  return ctx.orders.some((o) => OPEN_ORDER_STATUSES.has(o.status));
+}
+
 function money(ctx: Ctx, n: number | string | null) {
   return formatMoney(n == null ? null : Number(n), ctx.seller.currency);
 }
@@ -451,7 +474,7 @@ function buildSystemPrompt(ctx: Ctx): string {
 - Delivery address: ${o.customer_address}
 - Note: ${o.note || "(none)"}
 - Items: ${o.order_items.map((i) => `${i.quantity} x ${i.product_name} @ ${money(ctx, i.unit_price)}`).join("; ")}
-- Total: ${o.total != null ? money(ctx, o.total) : "unknown (don't quote a total)"}`,
+- Total: ${o.total != null ? money(ctx, o.total) : "unknown (don't quote a total)"}${personalizationText(o)}`,
         )
         .join("\n\n")
     : "(no orders yet)";
@@ -541,8 +564,9 @@ function collectionSection(ctx: Ctx): string {
   const done = required.filter((f) => isCollected(ctx, f)).length;
   const lines = ctx.fields.map((f) => {
     const a = ctx.attributes.get(f.id);
+    const from = a?.source === "shopify" ? " (from the order form)" : "";
     const status = a
-      ? `COLLECTED: ${f.type === "image" ? `photo received${a.value ? ` (${a.value})` : ""}` : f.type === "phone" ? `+${a.value}` : `"${a.value}"`}`
+      ? `COLLECTED${from}: ${f.type === "image" ? `photo received${a.value ? ` (${a.value})` : ""}` : f.type === "phone" ? `+${a.value}` : `"${a.value}"`}`
       : f.type === "phone"
         ? `COLLECTED: +${ctx.conversation.customer_phone} (their WhatsApp number; don't ask for it, only save another number if they give one to be contacted on)`
         : "MISSING";
@@ -561,6 +585,7 @@ The store needs this information from the customer. Progress: ${done}/${required
 - Save each piece with save_customer_info as soon as the customer gives it, even unprompted (it may be in a voice note, a caption or a photo). If they correct something, save it again. Never ask again for something already collected.
 - For photo fields, ask the customer to send a photo; their photos appear in the history with a ref (e.g. "Photo from the customer — ref 1a2b3c4d"): pass that ref as image_ref. Only save a photo that really shows what the field asks for.
 - Don't invent or guess values. If an answer is unclear, ask.
+- The customer's orders (below) may already contain some of this information ("Personalization given on the order form"). Never ask again for something given there: save it with save_customer_info, converted to the expected format (e.g. an allowed answer), and only ask for what's really missing. You can't see photo links from the order, but a photo marked as received is fine.
 - Optional fields: ask only if it fits the conversation.
 - As soon as every required item is saved, the conversation is handed to the store team automatically and a fixed message is sent to the customer: you won't reply again, so don't announce it or say goodbye yourself.
 ${lines.join("\n")}
@@ -759,17 +784,22 @@ async function saveCustomerInfo(ctx: Ctx, args: Record<string, unknown>) {
   const { data: saved, error } = await db
     .from("conversation_attributes")
     .upsert(
-      { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value, message_id: messageId, source: "ai" },
+      { conversation_id: conversation.id, seller_id: seller.id, field_id: field.id, value, message_id: messageId, image_url: null, source: "ai" },
       { onConflict: "conversation_id,field_id" },
     )
     .select("*")
     .single<ConversationAttribute>();
   if (error || !saved) throw new Error(error?.message ?? "Could not save the value");
   ctx.attributes.set(field.id, saved);
+  if (field.shopify_key && !field.shopify_key.startsWith("$")) {
+    // Add it to the customer's Shopify order (no-op when there is none).
+    runInBackground(async () => (await import("@/lib/shopify-sync")).syncCollectedInfoToShopify(conversation.id));
+  }
 
   const missing = ctx.fields.filter((f) => f.required && !isCollected(ctx, f)).map((f) => f.label);
   const required = ctx.fields.filter((f) => f.required).length;
-  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at) {
+  // An order waiting for confirmation is settled first; the handoff happens on a later message.
+  if (!missing.length && required > 0 && !ctx.conversation.hot_handoff_at && !hasOpenOrders(ctx)) {
     ctx.handoff = { kind: "complete" };
     return {
       ok: true,

@@ -22,6 +22,7 @@ const schema = z
     options: z.string().transform(parseOptions),
     required: z.boolean(),
     active: z.boolean(),
+    shopify_key: z.string().trim().max(100).transform((v) => v || null),
   })
   .refine((v) => v.type !== "choice" || v.options.length > 0, { message: "fieldOptions" })
   .transform((v) => ({ ...v, options: v.type === "choice" ? v.options : [] }));
@@ -42,6 +43,7 @@ export async function saveField(fieldId: string | null, _prev: FieldFormState, f
     options: formData.get("options") ?? "",
     required: formData.get("required") === "on",
     active: formData.get("active") === "on",
+    shopify_key: formData.get("shopify_key") ?? "",
   });
   if (!parsed.success) {
     return { error: (t.errors as Record<string, string>)[parsed.error.issues[0]?.message ?? ""] ?? t.errors.invalid };

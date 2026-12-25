@@ -89,6 +89,8 @@ export interface CollectionField {
   required: boolean;
   active: boolean;
   position: number;
+  /** Shopify property name (or $customer_name, $city, $address, $items) that fills this field, and the name used when writing it back. */
+  shopify_key: string | null;
   created_at: string;
 }
 
@@ -100,7 +102,8 @@ export interface ConversationAttribute {
   field_id: string;
   value: string | null;
   message_id: string | null;
-  source: "ai" | "seller";
+  image_url: string | null;   // photo given as a link (e.g. uploaded on the Shopify order)
+  source: "ai" | "seller" | "shopify";
   created_at: string;
   updated_at: string;
 }
@@ -144,6 +147,13 @@ export interface OrderItem {
   product_name: string;
   quantity: number;
   unit_price: number | null;
+  properties: OrderProperty[];  // personalization (Shopify line item properties)
+}
+
+/** A name/value pair: Shopify line item property or order attribute. */
+export interface OrderProperty {
+  name: string;
+  value: string;
 }
 
 export interface Order {
@@ -165,6 +175,7 @@ export interface Order {
   confirmation_sent_at: string | null;
   confirmed_at: string | null;
   cancelled_at: string | null;
+  attributes: OrderProperty[];  // order-level attributes (Shopify note attributes)
   shopify_order_id: string | null;
   shopify_order_name: string | null;
   shopify_sync_error: string | null;

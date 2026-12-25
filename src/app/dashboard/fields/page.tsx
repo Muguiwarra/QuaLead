@@ -25,6 +25,15 @@ export default async function FieldsPage({ searchParams }: PageProps<"/dashboard
     .order("created_at")
     .returns<CollectionField[]>();
   const fields = data ?? [];
+  // Property names seen on recent orders, suggested when mapping a field to Shopify.
+  const { data: recentItems } = await supabase
+    .from("order_items")
+    .select("properties, orders!inner(seller_id)")
+    .eq("orders.seller_id", seller.id)
+    .order("created_at", { ascending: false })
+    .limit(100)
+    .returns<{ properties: { name: string }[] }[]>();
+  const propertyNames = [...new Set((recentItems ?? []).flatMap((i) => (i.properties ?? []).map((p) => p.name)))].slice(0, 50);
   const editing = typeof edit === "string" ? fields.find((f) => f.id === edit) : undefined;
   const required = fields.filter((f) => f.active && f.required);
   const requiredCount = required.length;
@@ -43,8 +52,8 @@ export default async function FieldsPage({ searchParams }: PageProps<"/dashboard
         )}
       </div>
 
-      {isNew && <FieldForm />}
-      {editing && <FieldForm key={editing.id} field={editing} />}
+      {isNew && <FieldForm propertyNames={propertyNames} />}
+      {editing && <FieldForm key={editing.id} field={editing} propertyNames={propertyNames} />}
 
       <p className="text-sm text-zinc-600">
         {requiredCount ? fmt(t.fields.hotRule, { count: requiredCount }) : t.fields.hotRuleNone}
@@ -72,6 +81,7 @@ export default async function FieldsPage({ searchParams }: PageProps<"/dashboard
                 {!f.active && <span className="rounded bg-zinc-200 px-1.5 py-0.5 text-xs font-normal text-zinc-600">{t.fields.inactive}</span>}
               </p>
               {f.type === "choice" && <p dir="auto" className="mt-0.5 text-xs text-zinc-500">{f.options.join(" · ")}</p>}
+              {f.shopify_key && <p dir="auto" className="mt-0.5 text-xs text-sky-700">Shopify: <span className="font-mono">{f.shopify_key}</span></p>}
               {f.description && <p dir="auto" className="mt-0.5 line-clamp-2 text-sm text-zinc-500">{f.description}</p>}
             </div>
             <div className="flex shrink-0 items-center gap-2">

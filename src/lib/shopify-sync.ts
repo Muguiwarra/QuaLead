@@ -4,12 +4,15 @@ import { env } from "@/lib/env";
 import { emitOrderCreated, getOrCreateConversation, insertOrder } from "@/lib/order-service";
 import { resolveItems, type ResolvedLine } from "@/lib/orders";
 import { sendOrderConfirmation } from "@/lib/outreach";
+import { cleanProperties, fieldValuesFromOrder, mergeProperties, saveOrderFieldValues, shopifyPropertiesFor } from "@/lib/order-fields";
 import { normalizePhone } from "@/lib/phone";
 import { legacyId, loadConnection, markError, orderGid, shopifyGraphql } from "@/lib/shopify";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   orderChannel,
   type Channel,
+  type CollectionField,
+  type OrderProperty,
   type Order,
   type OrderItem,
   type OrderStatus,
@@ -90,7 +93,17 @@ export interface ShopifyOrderPayload {
   customer?: { first_name?: string | null; last_name?: string | null; phone?: string | null; default_address?: ShopifyAddress | null } | null;
   shipping_address?: ShopifyAddress | null;
   billing_address?: ShopifyAddress | null;
-  line_items?: { title?: string; variant_title?: string | null; sku?: string | null; quantity?: number; price?: string }[];
+  line_items?: {
+    title?: string;
+    variant_title?: string | null;
+    sku?: string | null;
+    quantity?: number;
+    price?: string;
+    /** Personalization entered on the product page (e.g. the child's first name and photo). */
+    properties?: { name?: string; value?: unknown }[] | null;
+  }[];
+  /** Order-level attributes (cart attributes / additional details). */
+  note_attributes?: { name?: string; value?: unknown }[] | null;
 }
 
 const joinName = (a?: { first_name?: string | null; last_name?: string | null } | null) =>
@@ -153,8 +166,10 @@ export async function importShopifyOrder(conn: ShopifyConnection, payload: Shopi
       product_name: li.variant_title ? `${title} (${li.variant_title})` : title,
       quantity,
       unit_price: price != null && Number.isFinite(price) ? price : null,
+      properties: cleanProperties(li.properties),
     };
   });
+  const attributes = cleanProperties(payload.note_attributes);
   if (!lines.length) return;
 
   const total = payload.total_price != null ? Number(payload.total_price) : null;
@@ -173,7 +188,7 @@ export async function importShopifyOrder(conn: ShopifyConnection, payload: Shopi
       lines,
       total: total != null && Number.isFinite(total) ? total : undefined,
       currency: payload.currency,
-      extra: { shopify_order_id: shopifyId, shopify_order_name: payload.name ?? null },
+      extra: { shopify_order_id: shopifyId, shopify_order_name: payload.name ?? null, attributes },
     });
   } catch (e) {
     if ((e as { code?: string }).code === "23505") return; // a concurrent delivery already imported it
@@ -182,6 +197,26 @@ export async function importShopifyOrder(conn: ShopifyConnection, payload: Shopi
   }
 
   emitOrderCreated(order);
+
+  // What the customer already gave on the order form (child's name, photo…) counts as collected info:
+  // the AI won't ask for it again, and templates can use it. Done before the confirmation is sent.
+  const { data: fields } = await db
+    .from("collection_fields")
+    .select("*")
+    .eq("seller_id", seller.id)
+    .eq("active", true)
+    .not("shopify_key", "is", null)
+    .returns<CollectionField[]>();
+  const found = fieldValuesFromOrder(fields ?? [], {
+    customerName: name,
+    phone: `+${phone}`,
+    city: ship?.city?.trim() ?? "",
+    address,
+    items: lines.map((l) => ({ product_name: l.product_name, quantity: l.quantity, properties: l.properties ?? [] })),
+    attributes,
+  });
+  await saveOrderFieldValues(db, seller.id, order.conversation_id, found).catch((e) => console.error("[shopify] saving order info", e));
+
   try {
     await addTags(conn, shopifyId, [SOURCE_TAGS.form, STATUS_TAGS.pending]);
     await db.from("orders").update({ shopify_synced_at: new Date().toISOString(), shopify_sync_error: null }).eq("id", order.id);
@@ -265,6 +300,12 @@ export async function pushOrderToShopify(orderId: string, opts: { force?: boolea
       : { data: [] as Pick<Product, "id" | "sku">[] };
     const skuOf = new Map((products ?? []).map((p) => [p.id, p.sku]));
     const variants = await variantsBySku(conn, (products ?? []).map((p) => p.sku ?? ""));
+    // Personalization collected in the chat (child's name, photo…), named after each field's Shopify property.
+    const collected = await shopifyPropertiesFor(db, order.seller_id, order.conversation_id);
+    const propsFor = (i: OrderItem) => {
+      const props = mergeProperties(i.properties ?? [], collected);
+      return props.length ? { properties: props.map((p) => ({ name: p.name, value: p.value })) } : {};
+    };
     const currencyCode = conn.shop_currency ?? order.currency;
     const money = (n: number) => ({ shopMoney: { amount: n.toFixed(2), currencyCode } });
 
@@ -273,8 +314,8 @@ export async function pushOrderToShopify(orderId: string, opts: { force?: boolea
       const variantId = sku ? variants.get(sku.trim().toLowerCase()) : undefined;
       const price = i.unit_price != null ? Number(i.unit_price) : null;
       return variantId
-        ? { variantId, quantity: i.quantity, ...(price != null ? { priceSet: money(price) } : {}) }
-        : { title: i.product_name, quantity: i.quantity, requiresShipping: true, priceSet: money(price ?? 0), ...(sku ? { sku } : {}) };
+        ? { variantId, quantity: i.quantity, ...(price != null ? { priceSet: money(price) } : {}), ...propsFor(i) }
+        : { title: i.product_name, quantity: i.quantity, requiresShipping: true, priceSet: money(price ?? 0), ...(sku ? { sku } : {}), ...propsFor(i) };
     });
 
     const phone = `+${order.customer_phone}`;
@@ -322,5 +363,46 @@ export async function pushOrderToShopify(orderId: string, opts: { force?: boolea
     await db.from("orders").update({ shopify_sync_error: error }).eq("id", order.id);
     await logSystem(order, "Could not create the order on Shopify.", error);
     return { ok: false, error };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Qualead → Shopify: info collected after the order exists (e.g. the photo sent on WhatsApp).
+// ---------------------------------------------------------------------------
+
+/**
+ * Writes the collected info onto the conversation's latest Shopify order as order attributes
+ * ("Additional details"). Line item properties can't be changed once an order exists.
+ */
+export async function syncCollectedInfoToShopify(conversationId: string): Promise<void> {
+  const db = createAdminClient();
+  const { data: order } = await db
+    .from("orders")
+    .select("id, seller_id, conversation_id, status, shopify_order_id, attributes")
+    .eq("conversation_id", conversationId)
+    .not("shopify_order_id", "is", null)
+    .neq("status", "cancelled")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle<Pick<Order, "id" | "seller_id" | "conversation_id" | "status" | "shopify_order_id" | "attributes">>();
+  if (!order?.shopify_order_id) return;
+  const conn = await loadConnection(order.seller_id);
+  if (!conn) return;
+
+  const collected = await shopifyPropertiesFor(db, order.seller_id, conversationId);
+  if (!collected.length) return;
+  const merged: OrderProperty[] = mergeProperties(order.attributes ?? [], collected);
+  if (JSON.stringify(merged) === JSON.stringify(order.attributes ?? [])) return;
+
+  try {
+    const data = await shopifyGraphql<{ orderUpdate: { userErrors: { message: string }[] } }>(
+      conn,
+      `mutation ($input: OrderInput!) { orderUpdate(input: $input) { userErrors { message } } }`,
+      { input: { id: orderGid(order.shopify_order_id), customAttributes: merged.map((p) => ({ key: p.name, value: p.value })) } },
+    );
+    if (data.orderUpdate.userErrors.length) throw new Error(data.orderUpdate.userErrors.map((e) => e.message).join("; "));
+    await db.from("orders").update({ attributes: merged, shopify_synced_at: new Date().toISOString(), shopify_sync_error: null }).eq("id", order.id);
+  } catch (e) {
+    await db.from("orders").update({ shopify_sync_error: errMsg(e).slice(0, 500) }).eq("id", order.id);
   }
 }

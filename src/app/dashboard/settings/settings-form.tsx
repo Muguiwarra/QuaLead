@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { fmt } from "@/i18n/config";
 import { useI18n } from "@/i18n/client";
@@ -119,7 +120,7 @@ export function WhatsAppForm({ seller, webhookUrl }: { seller: SafeSeller; webho
               ? s.checkSubscribed
               : fmt(s.checkNotSubscribed, { error: result.check.subscribeError ?? t.common.unknown })}
           </p>
-          {[seller.wa_order_template_name, seller.wa_lead_template_name].map((name) => {
+          {result.check.requested.map((name) => {
             const found = result.check!.templates.filter((tpl) => tpl.name === name);
             return (
               <p key={name}>
@@ -196,32 +197,9 @@ export function SettingsForm({ seller }: { seller: SafeSeller }) {
 
       <VoiceSection seller={seller} />
 
-      <section className="card space-y-4 p-5">
-        <div>
-          <h2 className="font-medium">{s.templatesTitle}</h2>
-          <p className="text-sm text-zinc-500">{s.templatesSubtitle}</p>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-          <label>
-            <span className="label">{s.orderTemplate}</span>
-            <input name="wa_order_template_name" required defaultValue={seller.wa_order_template_name} className="input font-mono" />
-            <span className="hint">{s.orderTemplateHint}</span>
-          </label>
-          <label>
-            <span className="label">{s.languageCode}</span>
-            <input name="wa_order_template_language" required defaultValue={seller.wa_order_template_language} className="input font-mono" placeholder="ar, fr, en_US…" />
-          </label>
-          <label>
-            <span className="label">{s.leadTemplate}</span>
-            <input name="wa_lead_template_name" required defaultValue={seller.wa_lead_template_name} className="input font-mono" />
-            <span className="hint">{s.leadTemplateHint}</span>
-          </label>
-          <label>
-            <span className="label">{s.languageCode}</span>
-            <input name="wa_lead_template_language" required defaultValue={seller.wa_lead_template_language} className="input font-mono" placeholder="ar, fr, en_US…" />
-          </label>
-        </div>
-      </section>
+      <p className="text-sm text-zinc-600">
+        {s.templatesMoved} <Link href="/dashboard/templates" className="link">{t.nav.templates}</Link>
+      </p>
 
       <div className="flex items-center gap-3">
         <button type="submit" disabled={pending} className="btn-primary">{pending ? t.common.saving : s.saveSettings}</button>

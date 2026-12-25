@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { decryptSecret } from "@/lib/crypto";
 import { env } from "@/lib/env";
+import type { TemplateComponent } from "@/lib/templates";
 import type { AdReferral, Seller } from "@/lib/types";
 
 export class WhatsAppError extends Error {
@@ -61,28 +62,81 @@ const sendMessage = (creds: WaCreds, body: Record<string, unknown>) =>
     return id;
   });
 
-/** Template parameters can't contain newlines, tabs or 4+ consecutive spaces. */
-export function sanitizeTemplateParam(value: string, maxLength = 900): string {
-  const clean = value.replace(/[\n\r\t]+/g, " ").replace(/ {2,}/g, " ").trim();
-  return clean.length > maxLength ? `${clean.slice(0, maxLength - 1)}…` : clean || "-";
-}
-
+/** Template message (the only kind allowed outside the 24h window). Build `components` with buildSendComponents. */
 export function sendTemplateMessage(
   creds: WaCreds,
-  p: { to: string; templateName: string; languageCode: string; bodyParameters: string[] },
+  p: { to: string; name: string; language: string; components: Record<string, unknown>[] },
 ) {
   return sendMessage(creds, {
     recipient_type: "individual",
     to: p.to,
     type: "template",
-    template: {
-      name: p.templateName,
-      language: { code: p.languageCode },
-      components: p.bodyParameters.length
-        ? [{ type: "body", parameters: p.bodyParameters.map((text) => ({ type: "text", text: sanitizeTemplateParam(text) })) }]
-        : [],
-    },
+    template: { name: p.name, language: { code: p.language }, components: p.components },
   });
+}
+
+function requireWaba(creds: WaCreds): string {
+  if (!creds.businessAccountId) throw new WhatsAppError("Add your WhatsApp Business Account ID in Settings → WhatsApp.");
+  return creds.businessAccountId;
+}
+
+export interface MetaTemplate {
+  id: string;
+  name: string;
+  language: string;
+  status: string;
+  category?: string;
+  parameter_format?: string;
+  components?: TemplateComponent[];
+  rejected_reason?: string;
+}
+
+/** Every template of the seller's WhatsApp Business Account (all pages). */
+export async function listTemplates(creds: WaCreds): Promise<MetaTemplate[]> {
+  const waba = requireWaba(creds);
+  const out: MetaTemplate[] = [];
+  let path: string | null =
+    `${waba}/message_templates?fields=id,name,language,status,category,parameter_format,components,rejected_reason&limit=100`;
+  for (let page = 0; path && page < 20; page++) {
+    const res: { data?: MetaTemplate[]; paging?: { next?: string; cursors?: { after?: string } } } = await graph(creds, "GET", path);
+    out.push(...(res.data ?? []));
+    const after = res.paging?.next ? res.paging.cursors?.after : undefined;
+    path = after
+      ? `${waba}/message_templates?fields=id,name,language,status,category,parameter_format,components,rejected_reason&limit=100&after=${encodeURIComponent(after)}`
+      : null;
+  }
+  return out;
+}
+
+/** Submits a new template for Meta's review. */
+export function createTemplate(
+  creds: WaCreds,
+  body: { name: string; language: string; category: string; parameter_format: "positional" | "named"; components: Record<string, unknown>[] },
+) {
+  return graph<{ id: string; status: string; category: string }>(creds, "POST", `${requireWaba(creds)}/message_templates`, body);
+}
+
+/**
+ * Uploads a sample header file with Meta's Resumable Upload API and returns its handle
+ * (required in `example.header_handle` when creating a template with an image/video/document header).
+ */
+export async function uploadTemplateSample(creds: WaCreds, bytes: Uint8Array, mimeType: string, filename: string): Promise<string> {
+  const app = await graph<{ id: string }>(creds, "GET", "app");
+  const session = await graph<{ id: string }>(
+    creds,
+    "POST",
+    `${app.id}/uploads?file_name=${encodeURIComponent(filename)}&file_length=${bytes.byteLength}&file_type=${encodeURIComponent(mimeType)}`,
+  );
+  const res = await fetch(`https://graph.facebook.com/${env.whatsappGraphVersion()}/${session.id}`, {
+    method: "POST",
+    headers: { Authorization: `OAuth ${creds.accessToken}`, file_offset: "0", "Content-Type": "application/octet-stream" },
+    body: bytes as BodyInit,
+    cache: "no-store",
+    signal: AbortSignal.timeout(60_000),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.h) throw new WhatsAppError(json?.error?.message ?? `Sample upload failed (HTTP ${res.status})`, json?.error?.code);
+  return json.h as string;
 }
 
 /** Free-form text: only allowed within 24h of the customer's last message. */
@@ -173,6 +227,8 @@ export interface ConnectionCheck {
   qualityRating?: string;
   subscribed: boolean;
   subscribeError?: string;
+  /** Template names that were checked, and what was found for them. */
+  requested: string[];
   templates: { name: string; status: string; language: string; bodyParams: number }[];
 }
 
@@ -227,6 +283,7 @@ export async function checkConnection(
     qualityRating: phone.quality_rating,
     subscribed,
     subscribeError,
+    requested: [...new Set(templateNames)],
     templates,
   };
 }

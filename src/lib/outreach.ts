@@ -1,9 +1,8 @@
 import "server-only";
 import { changeOrderStatus } from "@/lib/order-service";
-import { formatMoney, summarizeItems } from "@/lib/orders";
 import { createAdminClient } from "@/lib/supabase/admin";
-import type { Lead, Order, OrderItem, Product, Seller } from "@/lib/types";
-import { sellerCreds, sendTemplateMessage } from "@/lib/whatsapp";
+import { sendBoundTemplate } from "@/lib/template-service";
+import type { Conversation, Lead, Order, OrderItem, Product, Seller } from "@/lib/types";
 
 type Db = ReturnType<typeof createAdminClient>;
 
@@ -11,13 +10,14 @@ async function logTemplate(
   db: Db,
   row: { conversation_id: string; seller_id: string; order_id?: string; lead_id?: string },
   body: string,
-  result: { waId?: string; error?: string },
+  result: { waId?: string; error?: string; mediaUrl?: string | null },
 ) {
   await db.from("messages").insert({
     ...row,
     direction: "outbound",
     sender: "system",
     body,
+    media_url: result.mediaUrl ?? null,
     wa_message_id: result.waId ?? null,
     wa_status: result.waId ? "sent" : "failed",
     error: result.error ?? null,
@@ -25,10 +25,7 @@ async function logTemplate(
   await db.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", row.conversation_id);
 }
 
-/**
- * Order confirmation template. Body variables:
- *   {{1}} customer name  {{2}} store name  {{3}} items  {{4}} total
- */
+/** Order confirmation: the template, variables and header media the seller chose (Templates page). */
 export async function sendOrderConfirmation(orderId: string): Promise<{ ok: boolean; error?: string }> {
   const db = createAdminClient();
   const { data: order } = await db.from("orders").select("*").eq("id", orderId).single<Order>();
@@ -39,33 +36,20 @@ export async function sendOrderConfirmation(orderId: string): Promise<{ ok: bool
   ]);
   if (!seller) return { ok: false, error: "Seller not found" };
 
-  const summary = summarizeItems(items ?? []);
-  const total = order.total != null ? formatMoney(Number(order.total), order.currency) : "to be confirmed";
-  const label = `Order confirmation request (template "${seller.wa_order_template_name}"): ${summary} — Total: ${total}`;
   const row = { conversation_id: order.conversation_id, seller_id: order.seller_id, order_id: order.id };
-
-  try {
-    const waId = await sendTemplateMessage(sellerCreds(seller), {
-      to: order.customer_phone,
-      templateName: seller.wa_order_template_name,
-      languageCode: seller.wa_order_template_language,
-      bodyParameters: [order.customer_name, seller.store_name, summary, total],
-    });
-    await logTemplate(db, row, label, { waId });
+  const res = await sendBoundTemplate(db, "order_confirmation", order.customer_phone, { seller, order, items: items ?? [], conversationId: order.conversation_id });
+  const body = `${res.label}${res.text ? `:\n${res.text}` : ""}`;
+  if (res.ok) {
+    await logTemplate(db, row, body, { waId: res.waId, mediaUrl: res.mediaUrl });
     await changeOrderStatus(db, order, "awaiting_confirmation", null, { confirmation_sent_at: new Date().toISOString() });
     return { ok: true };
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    await logTemplate(db, row, label, { error });
-    await changeOrderStatus(db, order, "failed", `WhatsApp: ${error}`);
-    return { ok: false, error };
   }
+  await logTemplate(db, row, body, { error: res.error });
+  await changeOrderStatus(db, order, "failed", `WhatsApp: ${res.error}`);
+  return { ok: false, error: res.error };
 }
 
-/**
- * Lead follow-up template. Body variables:
- *   {{1}} prospect name  {{2}} store name  {{3}} product they're interested in
- */
+/** Lead follow-up: the template, variables and header media the seller chose (Templates page). */
 export async function sendLeadIntro(leadId: string): Promise<{ ok: boolean; error?: string }> {
   const db = createAdminClient();
   const { data: lead } = await db.from("leads").select("*").eq("id", leadId).single<Lead>();
@@ -78,27 +62,19 @@ export async function sendLeadIntro(leadId: string): Promise<{ ok: boolean; erro
     const { data: p } = await db.from("products").select("name").eq("id", lead.product_id).maybeSingle<Pick<Product, "name">>();
     interest = p?.name ?? interest;
   }
-  const params = [lead.customer_name || "there", seller.store_name, interest || "our products"];
-  const label = `Lead follow-up (template "${seller.wa_lead_template_name}") about: ${params[2]}`;
   const row = { conversation_id: lead.conversation_id, seller_id: lead.seller_id, lead_id: lead.id };
-
-  try {
-    const waId = await sendTemplateMessage(sellerCreds(seller), {
-      to: lead.customer_phone,
-      templateName: seller.wa_lead_template_name,
-      languageCode: seller.wa_lead_template_language,
-      bodyParameters: params,
-    });
-    await logTemplate(db, row, label, { waId });
+  const { data: conversation } = await db.from("conversations").select("customer_name, customer_phone").eq("id", lead.conversation_id).maybeSingle<Pick<Conversation, "customer_name" | "customer_phone">>();
+  const res = await sendBoundTemplate(db, "lead_followup", lead.customer_phone, { seller, lead, conversation, productInterest: interest, conversationId: lead.conversation_id });
+  const body = `${res.label}${res.text ? `:\n${res.text}` : ""}`;
+  if (res.ok) {
+    await logTemplate(db, row, body, { waId: res.waId, mediaUrl: res.mediaUrl });
     await db
       .from("leads")
       .update({ status: "contacted", status_reason: null, contacted_at: new Date().toISOString() })
       .eq("id", lead.id);
     return { ok: true };
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    await logTemplate(db, row, label, { error });
-    await db.from("leads").update({ status: "failed", status_reason: `WhatsApp: ${error}` }).eq("id", lead.id);
-    return { ok: false, error };
   }
+  await logTemplate(db, row, body, { error: res.error });
+  await db.from("leads").update({ status: "failed", status_reason: `WhatsApp: ${res.error}` }).eq("id", lead.id);
+  return { ok: false, error: res.error };
 }

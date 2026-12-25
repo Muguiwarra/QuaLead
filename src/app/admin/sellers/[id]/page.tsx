@@ -21,6 +21,7 @@ export default async function AdminSellerPage({ params }: PageProps<"/admin/sell
   const { t, locale } = await getI18n();
   const a = t.admin;
   const db = createAdminClient();
+  const { data: bindings } = await db.from("template_bindings").select("purpose, template_name").eq("seller_id", id);
 
   const { data: seller } = await db.from("sellers").select("*").eq("id", id).maybeSingle<Seller>();
   if (!seller) notFound();
@@ -60,7 +61,7 @@ export default async function AdminSellerPage({ params }: PageProps<"/admin/sell
         <section className="card space-y-1 p-5 text-sm">
           <h2 className="mb-2 font-medium">{a.setup}</h2>
           <p>WhatsApp: {seller.wa_connected_at ? <>✅ <Ltr>{seller.wa_display_phone_number}</Ltr> ({seller.wa_verified_name})</> : `❌ ${a.notConnected}`}</p>
-          <p>{a.templates}: <code>{seller.wa_order_template_name}</code>, <code>{seller.wa_lead_template_name}</code></p>
+          <p>{a.templates}: {(bindings ?? []).map((b) => <code key={b.purpose} className="me-1">{b.template_name}</code>)}</p>
           <p>{a.apiKey}: {seller.api_key_prefix ? "✅" : "❌"}</p>
           <p>{a.statusWebhook}: {seller.status_webhook_url ? "✅" : "—"}</p>
           <p>{a.products}: {products ?? 0}</p>
