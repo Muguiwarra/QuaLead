@@ -111,6 +111,8 @@ export function contextValues(ctx: TemplateContext): Record<VarSource, string> &
     order_ref: ctx.order ? ctx.order.shopify_order_name || ctx.order.id.slice(0, 8).toUpperCase() : "",
     order_items: ctx.items?.length ? summarizeItems(ctx.items) : "",
     order_total: ctx.order?.total != null ? formatMoney(Number(ctx.order.total), ctx.order.currency) : "",
+    // Just the number ("398", "398.5"), for templates that write the currency themselves.
+    order_total_amount: ctx.order?.total != null ? String(Math.round(Number(ctx.order.total) * 100) / 100) : "",
     order_address: ctx.order?.customer_address ?? "",
     product_interest: ctx.productInterest || ctx.lead?.product_interest || "",
     static: "",

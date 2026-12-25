@@ -43,6 +43,7 @@ export const VAR_SOURCES = [
   "order_ref",
   "order_items",
   "order_total",
+  "order_total_amount",
   "order_address",
   "product_interest",
   "static",
@@ -51,7 +52,7 @@ export type VarSource = (typeof VAR_SOURCES)[number];
 
 /** Sources that make sense for each automatic message (static text is always allowed). */
 export const PURPOSE_SOURCES: Record<TemplatePurpose, VarSource[]> = {
-  order_confirmation: ["customer_name", "customer_first_name", "customer_phone", "store_name", "order_ref", "order_items", "order_total", "order_address", "static"],
+  order_confirmation: ["customer_name", "customer_first_name", "customer_phone", "store_name", "order_ref", "order_items", "order_total", "order_total_amount", "order_address", "static"],
   lead_followup: ["customer_name", "customer_first_name", "customer_phone", "store_name", "product_interest", "static"],
 };
 
